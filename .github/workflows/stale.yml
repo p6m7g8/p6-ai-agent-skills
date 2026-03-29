@@ -1,4 +1,4 @@
-name: Stale PRs
+name: PR Labeler
 
 on:
   workflow_dispatch: {}
