@@ -52,8 +52,11 @@ else does. All of a realm's epics share its broker, day budget, and approvals.
 
 ```sh
 fleet up p6 --epic search --workers 2
-fleet submit p6 "Search" "Build ..." --plan --epic search
+fleet submit p6 "Search" "Build ..." --epic search
 ```
+
+`fleet submit` gives the goal to a dispatcher. `--direct` skips it for one plain job outside any epic. The broker refuses
+direct work in an epic, so an epic has one owner.
 
 ## Walls
 
