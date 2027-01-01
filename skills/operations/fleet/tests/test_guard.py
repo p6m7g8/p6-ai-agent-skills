@@ -36,6 +36,9 @@ DENIED = [
     "python3 -BW error bin/fleet top p6",
     "echo login | xargs fleet", "echo login | xargs -n 1 fleet", "echo login | xargs -I{} fleet {} p6",
     "echo login | xargs -I X bin/fleet X p6",
+    "fleet {login,p6}", "fleet lo{gin,x} p6", "fleet {1..2} p6", "fleet {decide,} p6 1",  # brace expansion
+    'fleet $"login" p6', 'fleet $"dec"ide p6 1', "bash -c 'fleet $\"login\" p6'",  # locale strings
+    "function f { fleet login p6; }; f", "function f() { fleet login p6; }; f", "function f { fleet retry p6 1; }",
     "echo \"it's\"; fleet login p6", "cat <<EOF\n$(fleet login p6)\nEOF",
     "fleet submit p6 'unclosed; fleet login p6",  # cannot be read, and plainly calls fleet
 ]
@@ -69,6 +72,8 @@ UNTOUCHED = [
     "fleet --help", "fleet", "", "   ", "# fleet login p6", "echo done # fleet login p6",
     "bash -o posix -c 'echo hi'", "python3 -X dev script.py fleet login", "echo a | xargs echo",
     "xargs fleet status p6",
+    "echo {a,b} {1..3}", "ls x/{a,b}.txt", "fleet status {p6,x}", "echo '{login,p6}' \\{a,b\\}",
+    "function f { echo hi; }; f", 'echo $"hello"',
     "fleet submit p6 t p 2>&1 | tail -3", "for f in a b; do echo $f; done", "echo $((1+2))", "echo \"it's\" 'a\"b'",
 ]
 

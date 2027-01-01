@@ -13,6 +13,7 @@ WRAPPERS = {"env": {"-u", "-C", "-S"}, "command": set(), "exec": {"-a"}, "nohup"
             "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s"}, "timeout": {"-s", "-k"}, "stdbuf": set(),
             "caffeinate": set(), "ionice": {"-c", "-n"}, "watch": {"-n"}}
 KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "{", "}", "!", "case", "esac", "in"}
+BRACES = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")  # {a,b} and {1..3}: the shell expands them into several words
 DYN = "\x01"  # stands for text that only the shell can work out: $VAR, $(...), `...`
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 NAMECHARS = re.compile(r"[A-Za-z0-9_@*#?$!-]+")
@@ -47,6 +48,8 @@ class Lexer:
                 raise Unparsable("unclosed ${")
             buf.append(DYN)
             self.i = end + 1
+        elif nxt == '"' and not quoted:  # $"text" is "text" to bash: leave the quote to the caller
+            self.i = i + 1
         elif nxt == "'" and not quoted:
             j = i + 2
             while j < len(s) and s[j] != "'":
@@ -113,16 +116,20 @@ class Lexer:
         s, cmds = self.s, self.cmds
         cur, buf, pending = [], [], []
         state = {"started": False, "quoted": False, "redir": 0, "tabs": False, "depth": 0}
+        bare = []  # the unquoted text of the word so far, where a brace expansion can happen
 
         def end_word():
             if state["started"]:
                 word = "".join(buf)
+                if BRACES.search("".join(bare)):
+                    word = DYN + word
                 if state["redir"] == 2:
                     pending.append((word, state["quoted"], state["tabs"]))
                 elif not state["redir"]:
                     cur.append(word)
                 state["redir"] = 0  # the word after a redirection is its file or delimiter, not an argument
             buf.clear()
+            bare.clear()
             state["started"] = state["quoted"] = False
 
         def end_cmd():
@@ -201,6 +208,7 @@ class Lexer:
                 self.i += 1
             else:
                 buf.append(c)
+                bare.append(c)
                 state["started"] = True
                 self.i += 1
         end_cmd()
@@ -232,6 +240,9 @@ def unwrap(words, depth):
         head = words[0]
         if ASSIGN.match(head) or base(head) in KEYWORDS:
             words = words[1:]
+            continue
+        if head == "function":  # function NAME { ...; }: the body follows the name
+            words = words[2:]
             continue
         wrap = WRAPPERS.get(base(head))
         if wrap is None:
