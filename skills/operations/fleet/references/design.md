@@ -19,6 +19,11 @@ iTerm windows                             no window
 `queued`, `running`, `checking`, then `done`, `failed`, `cancelled`, or `review`. `review` means a person must look:
 the check never finished, or the job may have written something and must not simply run again.
 
+A job whose needed job fails stays `queued` and says what blocks it. `fleet retry` on the failed job frees both.
+`fleet top` shows why each queued job waits, using the same rule the broker uses to hand out work.
+
+A run that never reports its cost counts as its full job budget, so lost runs cannot slip past the day budget.
+
 A runner that is silent for 120 seconds loses its job. Its late answer is refused.
 
 ## Walls
@@ -75,3 +80,12 @@ A yes lasts 30 minutes and fits one payload. If a writer dies halfway, the write
 - A repo with a GitHub destination starts each job from `origin/HEAD`, so local unpublished work is not seen.
 - Commits the fleet makes are not signed.
 - Anything a job can read is sent to the Claude API.
+
+## Related work
+
+[jordanhubbard/mac](https://github.com/jordanhubbard/mac) coordinates many agents across many machines. Its published
+results shaped four choices here: few dependencies, a stated reason for every wait, no free lost runs, and a versioned
+ledger. The fleet does not use, copy, or need any of its code.
+
+Stay small: one Mac, one person, and realms that never mix. For many machines, shared memory, a web console, or routing
+between model providers, use a project built for that instead of adding it here.

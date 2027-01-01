@@ -40,3 +40,13 @@ class TopTest(RealmCase):
         self.assertEqual(top.scroll(lines, 5, 3, 20), (lines, 8))
         shown, row = top.scroll(lines, 5, 30, 20)
         self.assertEqual((shown[:5], shown[row], row), (lines[:5], 35, 19))
+
+    def test_view_says_why_each_queued_job_waits(self):
+        b = broker.Broker(self.realm)
+        self.addCleanup(b.db.close)
+        one = b.submit("first", "p")
+        b.submit("second", "p", needs=[one])
+        snap = top.snapshot(self.realm)
+        self.assertEqual({j["id"]: j["why"] for j in snap["jobs"]}, {1: "no worker running", 2: "needs #1"})
+        text = "\n".join(t for _, t in top.render(self.realm, snap, 120)[0])
+        self.assertIn("[no worker running] first", text)

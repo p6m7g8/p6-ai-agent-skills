@@ -117,6 +117,20 @@ class FlowTest(RealmCase):
     def test_output_that_is_not_an_event_is_ignored(self):
         self.assertEqual([runner.show(line) for line in ("[]", "5", "null", "{", '"x"')], [{}] * 5)
 
+    def test_killed_claude_is_charged_the_full_job_budget(self):
+        self.b.submit("t", "p")
+        job = self.b.claim("w", "worker")
+        box = self.realm.state / "box"
+        box.parent.mkdir(parents=True, exist_ok=True)
+
+        def fake(realm, box, argv, token, **how):
+            return subprocess.Popen(["cat"], **how)
+
+        with mock.patch.object(runner.sandbox, "popen", fake), \
+                mock.patch.object(runner.sandbox, "claude_argv", lambda *a: []):
+            ok, _, cost, _ = runner.run_claude(self.realm, job, box, self.ask, "")
+        self.assertEqual((ok, cost), (False, self.realm.job_budget_usd))
+
     def test_model_output_cannot_drive_the_terminal(self):
         out = []
         runner.show(json.dumps({"type": "assistant", "message": {"content": [

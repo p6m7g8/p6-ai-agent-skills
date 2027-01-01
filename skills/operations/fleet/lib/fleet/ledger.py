@@ -1,8 +1,10 @@
 """SQLite history for one realm. Only the broker writes; viewers open it read only."""
+import json
 import sqlite3
 import time
 from pathlib import Path
 
+VERSION = 1  # raise this with every change to SCHEMA
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL,
@@ -24,6 +26,10 @@ CREATE TABLE IF NOT EXISTS workers (name TEXT PRIMARY KEY, role TEXT, pid INTEGE
 """
 
 
+class VersionError(Exception):
+    pass
+
+
 def add_missing(db: sqlite3.Connection):
     """Bring a ledger made by an older fleet up to date. This only ever adds columns, each with its default."""
     new = sqlite3.connect(":memory:")
@@ -41,9 +47,13 @@ def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
     db.row_factory = sqlite3.Row
+    found = db.execute("PRAGMA user_version").fetchone()[0]
+    if found > VERSION:
+        db.close()
+        raise VersionError(f"{path} was made by a newer fleet (ledger version {found}, this one knows {VERSION})")
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA synchronous=FULL")
-    db.executescript(SCHEMA)
+    db.executescript(f"BEGIN; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;")
     add_missing(db)
     path.chmod(0o600)
     return db
@@ -68,3 +78,16 @@ def spent_today(db: sqlite3.Connection) -> float:
 
 def done_today(db: sqlite3.Connection) -> int:
     return db.execute("SELECT COUNT(*) FROM jobs WHERE state = 'done' AND finished >= ?", (midnight(),)).fetchone()[0]
+
+
+def waiting_for(db: sqlite3.Connection, job, day_budget: float) -> str:
+    """Why a queued job cannot start, or "" if it can. The broker and the viewer both ask here, so they agree."""
+    if spent_today(db) >= day_budget:
+        return "day budget spent"
+    for need in json.loads(job["needs"]):
+        state = db.execute("SELECT state FROM jobs WHERE id = ?", (need,)).fetchone()[0]
+        if state in ("failed", "review", "cancelled"):
+            return f"blocked: #{need} is {state}"
+        if state != "done":
+            return f"needs #{need}"
+    return ""

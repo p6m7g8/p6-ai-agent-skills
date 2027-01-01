@@ -137,11 +137,13 @@ def run_claude(realm, job, box, ask, token):
                 final = {}
                 for line in proc.stdout:
                     final = show(line) or final
+                proc.stdout.close()
                 proc.wait()
         finally:
             timer.cancel()
             stop()
-    cost, session = final.get("total_cost_usd", 0.0), final.get("session_id", "")
+    # No cost reported, as when Claude is killed: count the most it could have spent.
+    cost, session = final.get("total_cost_usd", realm.job_budget_usd), final.get("session_id", "")
     if not final or final.get("is_error") or proc.returncode:
         why = final.get("result") or f"Claude stopped early (exit {proc.returncode})"
         return False, str(why)[:2000], cost, session
