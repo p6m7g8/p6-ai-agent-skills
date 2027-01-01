@@ -1,9 +1,14 @@
 """Answers lookup jobs: one read only search in one service, with this realm's login. No model runs here."""
+import base64
 import json
 import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from . import broker, runner
+from . import broker, runner, secret
 from .handover import clean
 from .inbox import gws
 
@@ -24,12 +29,60 @@ def gcal(realm, words, now, read=gws):
                          f"From: {event.get('organizer', {}).get('email', '')}", str(event.get("description", ""))])
 
 
-SEARCHES = {"gcal": gcal}
+def gdrive(realm, words, now, read=gws):
+    """Names and links of matching files, not their contents."""
+    found = read(realm, "drive", "files", "list", "--params", json.dumps(
+        {"q": f"fullText contains '{words}' and trashed = false", "pageSize": 50, "supportsAllDrives": True,
+         "includeItemsFromAllDrives": True, "fields": "files(name,mimeType,modifiedTime,webViewLink)"}))
+    for file in found.get("files", []):
+        yield "\n".join([f"Name: {file.get('name', '')}", f"Type: {file.get('mimeType', '')}",
+                         f"Changed: {file.get('modifiedTime', '')}", f"Link: {file.get('webViewLink', '')}"])
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would carry the login to another host."""
+
+    def redirect_request(self, *args):
+        return None
+
+
+def atlassian(realm, product, path, **query):
+    """One GET with the realm's read only token. Tokens with scopes work only through this host."""
+    login = base64.b64encode(f"{realm.atlassian['user']}:{secret.read(realm, 'atlassian')}".encode()).decode()
+    url = f"https://api.atlassian.com/ex/{product}/{realm.atlassian['cloud_id']}{path}?{urllib.parse.urlencode(query)}"
+    req = urllib.request.Request(url, headers={"Authorization": f"Basic {login}", "Accept": "application/json"})
+    try:
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=30) as reply:
+            return json.load(reply)
+    except urllib.error.HTTPError as exc:
+        raise OSError(f"{product} said {exc.code}") from None
+
+
+def jira(realm, words, now, read=atlassian):
+    found = read(realm, "jira", "/rest/api/3/search/jql", jql=f'text ~ "{words}" ORDER BY updated DESC',
+                 fields="summary,status,assignee,updated", maxResults=50)
+    for issue in found.get("issues", []):
+        have = issue.get("fields", {})
+        yield "\n".join([f"{issue.get('key', '')}: {have.get('summary', '')}",
+                         f"Status: {(have.get('status') or {}).get('name', '')}",
+                         f"Assignee: {(have.get('assignee') or {}).get('displayName', 'nobody')}",
+                         f"Updated: {have.get('updated', '')}"])
+
+
+def confluence(realm, words, now, read=atlassian):
+    found = read(realm, "confluence", "/wiki/rest/api/search", cql=f'type = page AND text ~ "{words}"', limit=25)
+    for page in found.get("results", []):
+        yield "\n".join([f"Title: {page.get('title', '')}", f"Changed: {page.get('lastModified', '')}",
+                         f"Path: {page.get('url', '')}", str(page.get("excerpt", ""))])
+
+
+SEARCHES = {"gcal": gcal, "gdrive": gdrive, "jira": jira, "confluence": confluence}
 
 
 def answer(realm, prompt, now=None, searches=SEARCHES) -> str:
     want = json.loads(prompt)
-    source, words = want["source"], " ".join(clean(want["words"]).split())
+    # Letters, digits, and a few marks only, so the words cannot change the query they sit in.
+    source, words = want["source"], " ".join(re.sub(r"[^\w\s.-]", " ", clean(want["words"])).split())
     if source not in realm.lookups:
         raise ValueError(f"{source} is not allowed in this realm")
     if not words or len(words) > MAX_WORDS:

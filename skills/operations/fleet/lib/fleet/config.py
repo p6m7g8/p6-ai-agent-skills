@@ -8,12 +8,13 @@ from pathlib import Path
 NAME = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 MODEL = re.compile(r"^claude-[a-z0-9-]{3,40}$")
 SLUG = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
+CLOUD = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 CAN_ALLOW = {"github.draft_pr"}
 ROLES = ("dispatcher", "worker", "checker")
 KEYS = {"name", "color", "max_workers", "models", "job_budget_usd", "day_budget_usd", "repos", "domains",
-        "github", "allow", "slack_user", "inputs", "gws_config", "research", "lookups"}
+        "github", "allow", "slack_user", "inputs", "gws_config", "research", "lookups", "atlassian"}
 INPUTS = ("gcal",)
-LOOKUPS = ("gcal",)
+LOOKUPS = {"gcal": "gws_config", "gdrive": "gws_config", "jira": "atlassian", "confluence": "atlassian"}
 RESEARCH = ("off", "ask", "free")
 
 
@@ -38,6 +39,7 @@ class Realm:
     gws_config: str = ""
     research: str = "off"
     lookups: tuple = ()
+    atlassian: dict = field(default_factory=dict)
 
     @property
     def state(self) -> Path:
@@ -101,11 +103,17 @@ def parse(raw: dict) -> Realm:
     if research not in RESEARCH:
         raise ConfigError(f"research must be one of {RESEARCH}")
     lookups = tuple(raw.get("lookups", ()))
-    if not set(lookups) <= set(LOOKUPS) or (lookups and not gws):
-        raise ConfigError(f"lookups may only be {LOOKUPS}, and need gws_config, this realm's own Google login folder")
+    if not set(lookups) <= set(LOOKUPS):
+        raise ConfigError(f"lookups may only be {sorted(LOOKUPS)}")
+    for name in lookups:
+        if not raw.get(LOOKUPS[name]):
+            raise ConfigError(f"{name} lookups need {LOOKUPS[name]}, this realm's own login")
+    atlassian = raw.get("atlassian", {})
+    if atlassian and (set(atlassian) != {"cloud_id", "user"} or not CLOUD.match(str(atlassian["cloud_id"]))):
+        raise ConfigError("atlassian takes exactly cloud_id, a UUID, and user, an email address")
     return Realm(name, color, dict(models), workers, float(budgets[0]), float(budgets[1]), repos, domains,
                  dict(github), allow, user, inputs, str(Path(gws).expanduser()) if gws else "",
-                 research, lookups)
+                 research, lookups, dict(atlassian))
 
 
 def load(name: str) -> Realm:
@@ -142,10 +150,12 @@ def refuse_overlap(realm, other):
         raw = json.loads(other.read_text())
         theirs = [str(Path(p).expanduser()) for p in [*raw.get("repos", {}).values(), raw.get("gws_config")] if p]
         projects = {slug.lower() for slug in raw.get("github", {}).values()}
+        projects.add(raw.get("atlassian", {}).get("cloud_id"))
     except (ValueError, AttributeError, TypeError) as exc:
         raise ConfigError(f"cannot check {other} for overlap: {exc}") from None
     ours = [p for p in [*realm.repos.values(), realm.gws_config] if p]
     shared = [a for a in ours for b in theirs if within(a, b) or within(b, a)]
     shared += [slug for slug in realm.github.values() if slug.lower() in projects]
+    shared += [site for site in [realm.atlassian.get("cloud_id")] if site and site in projects]
     if shared:
         raise ConfigError(f"{realm.name} shares {sorted(shared)} with {other.stem}; realms must not overlap")

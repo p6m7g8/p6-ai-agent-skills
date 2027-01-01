@@ -50,7 +50,30 @@ class ReaderTest(RealmCase):
         self.plan(plan(prompt='x", "calendarId": "someone@else.test'))
         self.step()
         self.assertEqual(self.asked[0][:3], ("calendar", "events", "list"))
-        self.assertEqual(json.loads(self.asked[0][4])["calendarId"], "primary")
+        sent = json.loads(self.asked[0][4])
+        self.assertEqual((sent["calendarId"], sent["q"]), ("primary", "x calendarId someone else.test"))
+
+    def test_words_cannot_change_the_query(self):
+        raw = {**RAW, "name": "alpha", "lookups": ["gdrive", "jira", "confluence"], "gws_config": "/g",
+               "atlassian": {"cloud_id": "0" * 8 + "-0000-0000-0000-" + "0" * 12, "user": "a@x.test"}}
+        realm, sent = config.parse(raw), []
+
+        def read(realm, *args, **query):
+            sent.append(json.loads(args[4])["q"] if "--params" in args else query.get("jql") or query.get("cql"))
+            return {"files": [{"name": "n"}], "issues": [{"key": "K-1", "fields": {"assignee": None}}],
+                    "results": [{"title": "t"}]}
+
+        for name in raw["lookups"]:
+            search = {name: lambda r, w, now, name=name: reader.SEARCHES[name](r, w, now, read)}
+            want = json.dumps({"source": name, "words": r"""a' or \" project = \\X"""})
+            text = reader.answer(realm, want, searches=search)
+            self.assertTrue(text.startswith("1 results"))
+        self.assertEqual(sent, ["fullText contains 'a or project X' and trashed = false",
+                                'text ~ "a or project X" ORDER BY updated DESC',
+                                'type = page AND text ~ "a or project X"'])
+
+    def test_login_is_not_sent_on_to_another_host(self):
+        self.assertIsNone(reader.NoRedirect().redirect_request(None, None, 302, "", {}, "https://elsewhere.test"))
 
     def test_sources_the_realm_did_not_list_are_refused(self):
         self.start(())
