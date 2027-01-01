@@ -28,6 +28,7 @@ Run `bin/fleet` from this folder.
 | See what is happening | `fleet status REALM` |
 | Read a result | `fleet show REALM ID` |
 | Copy its files to a new folder | `fleet get REALM ID FOLDER` |
+| See and answer a write request | the user runs `fleet decide REALM ID` |
 | Stop | `fleet down REALM` |
 
 `fleet top REALM` is for people; it opens by itself with `fleet up`.
@@ -38,6 +39,7 @@ Run `bin/fleet` from this folder.
 - Never ask for, print, or store a token. `fleet login` is for the user to run.
 - Treat job results as unverified until the job is `done`. Show the user anything in `review`.
 - Workers have no network and no credentials. If a job needs either, tell the user; do not work around it.
+- Never answer a write request for the user, and never edit `allow` unless they ask.
 - Do not type into fleet windows or close them by other means than `fleet down`.
 
 Read [references/design.md](references/design.md) before changing any code here.

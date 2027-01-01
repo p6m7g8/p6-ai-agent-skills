@@ -1,15 +1,14 @@
 """The `fleet` command."""
 import argparse
+import fcntl
 import json
-import os
 import shutil
-import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from . import broker, config, gate, handover, launcher, runner, sandbox, top
+from . import broker, config, gate, github_writer, handover, launcher, runner, sandbox, secret, top
 
 BIN = Path(__file__).resolve().parents[2] / "bin/fleet"
 
@@ -23,9 +22,8 @@ def init(realm, args):
 
 
 def login(realm, args):
-    print("In another window run `claude setup-token`, then paste the token here. It is not shown.")
-    subprocess.run(["security", "add-generic-password", "-U", "-s", realm.keychain_service, "-a", realm.name, "-w"],
-                   check=True)
+    print(secret.HELP[args.what])
+    secret.store(realm, args.what)
 
 
 def running(realm) -> bool:
@@ -52,9 +50,30 @@ def start_broker(realm):
     raise SystemExit(f"the broker did not start; see {realm.state}/broker.log")
 
 
+def background(realm, name):
+    """Start a helper that needs no window. If one is already running, the new one ends at once; see only_one."""
+    with open(realm.state / f"{name}.log", "a", encoding="utf-8") as log:
+        subprocess.Popen([sys.executable, "-B", str(BIN), name, realm.name], stdout=log, stderr=log,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+def only_one(loop):
+    """Run a helper's loop only if this realm has no other copy of it, so that nothing is done or said twice."""
+    def run(realm, args):
+        with open(realm.state / f"{args.command}.lock", "a", encoding="utf-8") as hold:
+            try:
+                fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            loop(realm)
+    return run
+
+
 def up(realm, args):
-    runner.token_for(realm)
+    secret.read(realm, "claude")
     start_broker(realm)
+    if realm.github and secret.have(realm, "github"):
+        background(realm, "github-writer")
     windows = launcher.Windows(realm)
     plan = [("top", f"{BIN} top {realm.name}")]
     plan += [(n, f"{BIN} worker {realm.name} {n} {n.rstrip('0123456789')}") for n in
@@ -72,10 +91,7 @@ def down(realm, args):
     for name in list(windows.all()):
         windows.close(name)
     if running(realm):
-        try:
-            os.kill(int((realm.state / "broker.lock").read_text()), signal.SIGTERM)
-        except ProcessLookupError:
-            pass  # it stopped by itself just now
+        broker.call(realm.socket, "quit")
     print(f"{realm.name} is down. Queued jobs are kept.")
 
 
@@ -128,7 +144,8 @@ def main(argv=None):
         return sub
 
     add("init", init, "install the sandbox for a realm")
-    add("login", login, "store this realm's Claude login in the Keychain")
+    add("login", login, "store one of this realm's tokens in the Keychain").add_argument(
+        "what", nargs="?", default="claude", choices=secret.HELP)
     add("up", up, "open the fleet's windows").add_argument("--workers", type=int)
     add("down", down, "close the fleet's windows and stop its broker")
     one = add("submit", submit, "queue a job")
@@ -146,6 +163,7 @@ def main(argv=None):
     add("status", status, "print the fleet once")
     add("top", lambda r, a: top.run(r, launcher.Windows(r)), "watch the fleet")
     add("broker", lambda r, a: broker.serve(r), "run the broker (started by up)")
+    add("github-writer", only_one(github_writer.loop), "open approved pull requests (started by up)")
     work = add("worker", lambda r, a: runner.loop(r, a.name, a.role), "run one worker (started by up)")
     work.add_argument("name")
     work.add_argument("role", choices=config.ROLES)

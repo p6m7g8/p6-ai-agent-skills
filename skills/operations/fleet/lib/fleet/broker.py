@@ -38,7 +38,7 @@ class Broker(Gate):
     def __init__(self, realm):
         self.realm = realm
         self.db = ledger.connect(realm.db)
-        self.lock = threading.RLock()
+        self.lock, self.stop = threading.RLock(), threading.Event()
         self.ready = threading.Condition(self.lock)
 
     @contextlib.contextmanager
@@ -243,6 +243,9 @@ class Broker(Gate):
             self.db.execute("UPDATE jobs SET lease = '', finished = ? WHERE id = ?", (time.time(), job_id))
             self._set(job_id, "cancelled", "cancelled")
 
+    def quit(self):
+        self.stop.set()
+
     def hello(self, name, role, pid, window=0):
         with self.change():
             self.db.execute("INSERT OR REPLACE INTO workers VALUES (?, ?, ?, ?, ?)",
@@ -254,7 +257,7 @@ class Broker(Gate):
 
 
 ADMIN_OPS = {"submit", "claim", "beat", "finish", "cancel", "hello", "goodbye", "job", "write", "decide",
-             "claim_write", "finish_write", "untold", "told"}
+             "claim_write", "finish_write", "untold", "told", "quit"}
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -308,11 +311,11 @@ def serve(realm):
         fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise Refused(f"a broker for {realm.name} is already running") from None
-    hold.truncate(0)  # only the broker that holds the lock says which process it is; fleet down reads this
-    print(os.getpid(), file=hold, flush=True)
     with Server(realm.socket, broker) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         while True:
             broker.reap()
             broker.expire()
-            time.sleep(10)
+            if broker.stop.wait(10):
+                time.sleep(0.2)  # let the answer to `quit` go out
+                return

@@ -8,20 +8,11 @@ import threading
 import time
 from pathlib import Path
 
-from . import broker, change, handover, sandbox
+from . import broker, change, handover, sandbox, secret
 from .handover import clean, quiet_git
 
 ROLES = Path(__file__).resolve().parents[2] / "roles"
 JOB_LIMIT = 30 * 60
-
-
-def token_for(realm) -> str:
-    """This realm's Claude login, from the Keychain. Never printed, logged, or put in an argument."""
-    found = subprocess.run(["security", "find-generic-password", "-s", realm.keychain_service, "-a", realm.name, "-w"],
-                           capture_output=True, text=True)
-    if found.returncode:
-        raise sandbox.SandboxError(f"no Claude login for {realm.name}; run: fleet login {realm.name}")
-    return found.stdout.strip()
 
 
 def box_of(realm, job) -> Path:
@@ -192,7 +183,7 @@ def loop(realm, name, role):
     def ask(op, **args):
         return broker.call(realm.socket, op, **args)
 
-    token = token_for(realm)
+    token = secret.read(realm, "claude")
     ask("hello", name=name, role=role, pid=os.getpid())
     print(f"{realm.name} {name}: waiting for {role} jobs")
     try:
