@@ -1,5 +1,6 @@
 """The `fleet` command."""
 import argparse
+import contextlib
 import fcntl
 import shutil
 import subprocess
@@ -181,6 +182,33 @@ def decide(realm, args):
                           by="terminal"))
 
 
+def wait(realm, args):
+    """Block until the fleet has news for main, print it, and exit, so that the exit wakes main.
+
+    Each alert is marked delivered only after it is printed, so being killed loses none: at worst one comes twice.
+    The single-waiter lock is not a `*.lock` file, so `fleet down` does not wait for a waiter (wait_gone); the waiter
+    ends by itself when the broker stops.
+    """
+    realm.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(realm.state / "waiter.hold", "a", encoding="utf-8") as hold:
+        try:
+            fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"fleet: a wait for {realm.name} is already running; it will report the news") from None
+        while True:
+            try:
+                found = broker.call(realm.socket, "alerts", wait=60)
+            except OSError:  # includes the broker stopping in the middle of a wait
+                print(f"the {realm.name} broker is not running; no news until fleet up {realm.name}", flush=True)
+                raise SystemExit(1) from None
+            if found:
+                for one in found:
+                    print(" ".join(handover.clean(one["text"]).split()), flush=True)
+                with contextlib.suppress(OSError):  # if this is lost, the alerts come again, none are lost
+                    broker.call(realm.socket, "delivered", ids=[one["id"] for one in found])
+                return
+
+
 def clear(realm, args):
     if args.days < 1:
         raise SystemExit("fleet: --days must be at least 1")
@@ -236,6 +264,7 @@ def main(argv=None):
     add("decide", decide, "see one write in full, then say yes or no").add_argument("id", type=int)
     add("prune", clear, "delete the folders of jobs that ended long ago").add_argument("--days", type=int, default=30)
     add("status", status, "print the fleet once")
+    add("wait", wait, "wait for an alert, need, decision, or answer, print it, and exit")
     add("top", lambda r, a: top.run(r, launcher.Windows(r)), "watch the fleet")
     add("broker", lambda r, a: broker.serve(r), "run the broker (started by up)")
     add("github-writer", only_one(github_writer.loop), "open approved pull requests (started by up)")

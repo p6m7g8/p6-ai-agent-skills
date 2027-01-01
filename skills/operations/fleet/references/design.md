@@ -149,6 +149,32 @@ items wait at once; the rest come in later.
 Two realms may not share a folder, a GitHub project, or a Google login, and no folder may sit inside another realm's.
 The fleet refuses to start if they do.
 
+## Alerts
+
+Main hears from the fleet only when something needs it. The broker writes each alert to the `alerts` table in the same
+atomic change as the event behind it, so none is lost if nobody listens or the broker restarts. `fleet wait REALM` asks
+the `alerts` op, which blocks up to 60 seconds and is then asked again. It prints each waiting alert as one line, flushes,
+only then marks them delivered, and exits. Main runs it in the background, so its exit wakes main.
+
+| Alert | When |
+| :- | :- |
+| `done`, `failed`, `review` | A job nobody planned (a goal, `--direct`, `--research`) reaches that state. A retry that ends again alerts again. A cancel does not. |
+| `held` | A lookup answer, a web question, or an outside item is held for a person. Main tells the user to read it with `fleet show`, then runs `accept` or `cancel` as the user says; an outside item's `accept` carries the user's words |
+| `write` | A write asks for a yes, and later is `written`, `unsure`, or `expired`. The user's own yes or no does not. The user answers with `fleet decide` |
+| `budget` | The day budget is spent while queued work could run but for it; once a day. The `serve` loop notices this |
+
+- An alert holds only ids, states, the source name from the known list, a goal's title typed by a person (cleaned, one
+  line, 40 characters), and the next command. Never a result, a failure text, a held text, a write payload, or an
+  outside item's title: all of those can come from strangers or workers, and an alert lands in a model's context.
+- The `alerts` and `delivered` ops are apart from Slack's `untold` and `told`: neither channel uses up the other's news.
+- If a waiter is killed between printing and marking, the alert comes again. It is never lost, and may come twice.
+- One waiter for each realm, held with `waiter.hold`. That file is not named `*.lock`, so `fleet down` does not wait for
+  a waiter; the waiter ends when the broker stops.
+- Upgrading a ledger creates the table empty and counts today's spent budget as already announced, so no old event is
+  announced as news.
+- A planned job's own failure or progress is its dispatcher's to handle and is not alerted.
+- A write denied because its stored payload changed after approval is not alerted; only `written`, `unsure`, `expired`.
+
 ## Known limits
 
 - Both realms run as one macOS user. Code outside the sandbox could reach either realm's Keychain items.
