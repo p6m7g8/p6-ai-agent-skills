@@ -2,7 +2,9 @@
 import json
 import subprocess
 import tarfile
+import threading
 import unittest
+from unittest import mock
 
 from .helpers import RAW, RealmCase
 
@@ -92,6 +94,29 @@ class FlowTest(RealmCase):
         self.assertEqual(list((self.tmp / "out").iterdir()), [])
         self.assertIn("could not run", self.b.job(3)["feedback"])
 
+    def test_lease_is_renewed_until_the_block_ends_or_the_job_is_gone(self):
+        beats, lost = [], threading.Event()
+
+        def ask(op, **args):
+            beats.append((op, args))
+            if len(beats) == 2:
+                raise OSError("restarting")
+            if len(beats) == 3:
+                raise broker.Refused("not yours")
+
+        with runner.beating(ask, {"id": 7, "lease": "x"}, lost.set, every=0.01):
+            self.assertTrue(lost.wait(5))
+        self.assertEqual(beats, [("beat", {"job_id": 7, "lease": "x"})] * 3)
+
+    def test_a_refusal_while_starting_fails_the_job_and_not_the_runner(self):
+        job = self.ask("submit", title="t", prompt="p")
+        with mock.patch.object(runner, "fill", side_effect=broker.Refused("no job 9")):
+            self.step("worker", "never")
+        self.assertNotEqual(self.ask("job", job_id=job)["state"], "running")
+
+    def test_output_that_is_not_an_event_is_ignored(self):
+        self.assertEqual([runner.show(line) for line in ("[]", "5", "null", "{", '"x"')], [{}] * 5)
+
     def test_model_output_cannot_drive_the_terminal(self):
         out = []
         runner.show(json.dumps({"type": "assistant", "message": {"content": [
@@ -115,7 +140,7 @@ class WindowsTest(RealmCase):
         self.assertEqual(self.w.all(), {})
 
     def test_refuses_shell_tricks(self):
-        for bad in ("x; rm -rf y", "x $(y)", "x\ny", 'x "y"'):
+        for bad in ("x; rm -rf y", "x $(y)", "x\ny", "x\n", 'x "y"'):
             with self.assertRaises(ValueError):
                 self.w.open("worker1", bad)
         self.assertEqual(self.calls, [])

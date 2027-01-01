@@ -45,7 +45,12 @@ def committed(realm, box: Path, base: str) -> bytes:
         handover.restore(handover.archive_of(box), "work", look / "work")
         proc = sandbox.popen(realm, look, ["git", "bundle", "create", "-q", "-", "HEAD", f"^{base}"],
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        out, _ = proc.communicate(timeout=300)
+        try:
+            out, _ = proc.communicate(timeout=300)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise HandoverError("reading the commits took too long") from None
         if proc.returncode or not out:
             raise HandoverError("nothing was committed")
         return out
@@ -69,7 +74,7 @@ def seal(realm, source: str, box: Path, title: str):
         if not changes:
             raise HandoverError("the commits change nothing")
         if len(changes) > MAX_LIST:
-            raise HandoverError("the change touches more files than a person can read in one list; make it smaller")
+            raise HandoverError("the list of changed files is too long for a person to review; make the change smaller")
         quiet_git(clean, "update-ref", "refs/heads/change", head)
         quiet_git(clean, "symbolic-ref", "HEAD", "refs/heads/change")
         quiet_git(clean, "bundle", "create", "-q", str(beside(box, "bundle")), "HEAD")

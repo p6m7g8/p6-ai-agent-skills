@@ -56,8 +56,12 @@ class ChangeTest(SandboxCase):
 
     def test_links_and_program_bits_are_listed(self):
         (self.work / "ln").symlink_to("/etc/hosts")
-        commit(self.work, "run", "x")
-        self.assertIn("create mode 120000 ln", self.seal()[1])
+        (self.work / "run").write_text("x")
+        (self.work / "run").chmod(0o755)
+        commit(self.work, "other", "x")
+        changes = self.seal()[1]
+        self.assertIn("create mode 120000 ln", changes)
+        self.assertIn("create mode 100755 run", changes)
 
     def test_checker_gets_exactly_the_sealed_commit(self):
         commit(self.work, "new.txt", "new\n")
@@ -75,7 +79,7 @@ class ChangeTest(SandboxCase):
         for n in range(200):
             (self.work / f"a-rather-long-file-name-{n}").write_text("x")
         commit(self.work, "b", "x")
-        with self.assertRaisesRegex(handover.HandoverError, "more files than"):
+        with self.assertRaisesRegex(handover.HandoverError, "too long for a person"):
             self.seal()
 
     def test_a_planted_git_program_runs_only_in_a_sandbox(self):
@@ -83,6 +87,9 @@ class ChangeTest(SandboxCase):
         mark = self.tmp / "s/ran"
         hook = self.work / ".git/hooks"
         hook.mkdir(exist_ok=True)
+        for name in ("reference-transaction", "post-checkout"):
+            (hook / name).write_text(f"#!/bin/sh\ntouch {mark}\n")
+            (hook / name).chmod(0o755)
         with open(self.work / ".git/config", "a", encoding="utf-8") as config:
             config.write(f"[core]\n\tfsmonitor = touch {mark}\n\tsshCommand = touch {mark}\n")
         self.seal()
