@@ -101,11 +101,11 @@ class Bridge:
 
     def command(self, text):
         head, colon, goal = text.partition(":")
-        words = head.lower().split()
+        words = head.split()
         if text.lower() == "status":
             lines = top.render(self.realm, top.snapshot(self.realm), 90)[0][:-1]
             self.say("\n".join(line.rstrip() for _, line in lines))
-        elif colon and goal.strip() and words[:1] == ["do"] and len(words) <= 2:
+        elif colon and goal.strip() and words and words[0].lower() == "do" and len(words) <= 2:
             try:
                 job = self.ask("submit", title=goal.strip()[:80], prompt=goal.strip(), kind="plan",
                                repo=words[1] if len(words) == 2 else "")

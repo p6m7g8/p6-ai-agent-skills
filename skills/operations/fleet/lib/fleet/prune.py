@@ -9,7 +9,7 @@ from . import ledger
 
 ENTRY = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\.[A-Za-z0-9_]+)?")
 OVER = ("done", "failed", "cancelled")
-OPEN = ("queued", "running", "checking", "review")
+OPEN = ("held", "queued", "running", "checking", "review")
 LIVE_WRITES = ("asked", "approved", "running", "unsure")
 
 

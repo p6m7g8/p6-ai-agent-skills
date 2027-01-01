@@ -7,7 +7,8 @@ from . import ledger
 from .broker import KINDS
 
 STALL = 60
-ORDER = {"review": 0, "stalled": 1, "running": 2, "checking": 3, "queued": 4, "failed": 5, "done": 6, "cancelled": 7}
+ORDER = {"held": 0, "review": 0, "stalled": 1, "running": 2, "checking": 3, "queued": 4, "failed": 5, "done": 6,
+         "cancelled": 7}
 HELP = "r refresh   s sort   a all/open   up/down select   Enter go to window   q quit"
 
 
@@ -90,7 +91,7 @@ def render(realm, snap, width, by="need", everything=False):
     jobs = rank(snap["jobs"], by, everything)
     for job in jobs:
         since = job["started"] if job["state"] in ("running", "stalled") else job["finished"] or job["created"]
-        style = {"review": "bad", "stalled": "bad", "failed": "bad", "running": "good"}.get(job["state"], "")
+        style = {"held": "bad", "review": "bad", "stalled": "bad", "failed": "bad", "running": "good"}.get(job["state"], "")
         why = f"[{job['why']}] " if job.get("why") else ""
         epic = f"{job['epic']}: " if job["epic"] else ""
         style = "bad" if why.startswith(("[blocked", "[day", "[no")) else style

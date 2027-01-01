@@ -81,6 +81,15 @@ A worker cannot write to any service. It leaves a request in a file, and then:
 
 A yes lasts 30 minutes and fits one payload. If a writer dies halfway, the write becomes `unsure` and never reruns.
 
+## Items from outside
+
+`inputs` in the realm config names the services to read. Each new item becomes a `held` job and no model sees it until a
+person runs `fleet accept REALM ID "what to do"`, or `fleet cancel`. Its text stays inside an untrusted block. At most 20
+items wait at once; the rest come in later.
+
+Two realms may not share a folder, a GitHub project, or a Google login, and no folder may sit inside another realm's.
+The fleet refuses to start if they do.
+
 ## Known limits
 
 - Both realms run as one macOS user. Code outside the sandbox could reach either realm's Keychain items.
