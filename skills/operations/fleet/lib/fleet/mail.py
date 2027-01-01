@@ -31,15 +31,16 @@ class Mail:
             raise ValueError("mail can only be listed and read")
         return self.read(self.realm, "gmail", "users", kind, verb, "--params", json.dumps({"userId": "me", **params}))
 
-    def every(self, kind, most, **params):
-        """Ids from every page, up to `most`. Hitting a repeated page is an error, not an endless loop."""
-        ids, page, seen = [], "", set()
+    def every(self, kind, most=None, **params):
+        """Ids from every page, each once, up to `most` if given. A repeated page is an error, not an endless loop."""
+        ids, page, seen = {}, "", set()  # an id can move to the next page while we read
         while True:
-            got = self.ask(kind, "list", maxResults=min(most, 100), **params, **({"pageToken": page} if page else {}))
-            ids += [item["id"] for item in got.get(kind, [])]
+            at = {"pageToken": page} if page else {}
+            got = self.ask(kind, "list", maxResults=min(most or 100, 100), **params, **at)
+            ids.update((item["id"], None) for item in got.get(kind, []))
             page = got.get("nextPageToken", "")
-            if not page or len(ids) >= most:
-                return ids[:most]
+            if not page or (most and len(ids) >= most):
+                return list(ids)[:most]
             if page in seen:
                 raise OSError("Gmail sent the same page twice")
             seen.add(page)
@@ -59,7 +60,7 @@ class Mail:
         return data
 
     def save_drafts(self):
-        for ident in self.every("drafts", 10_000):
+        for ident in self.every("drafts"):
             self.save("draft", ident, self.ask("drafts", "get", id=ident, format="raw")["message"]["raw"])
 
     def find(self, words):
