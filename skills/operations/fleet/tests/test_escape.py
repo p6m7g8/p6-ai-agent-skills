@@ -54,6 +54,17 @@ class EscapeTest(RealmCase):
         out, code = self.inside("echo hi > a && cat a && git add a && git commit -qm a && echo git-ok")
         self.assertEqual((out.split(), code), (["hi", "git-ok"], 0))
 
+    def test_keychain_services_are_out_of_reach(self):
+        lookup = ("import ctypes, sys; libc = ctypes.CDLL(None); port = ctypes.c_uint();"
+                  "boot = ctypes.c_uint.in_dll(libc, 'bootstrap_port');"
+                  "print([libc.bootstrap_look_up(boot, n.encode(), ctypes.byref(port)) == 0 for n in sys.argv[1:]])")
+        (self.box / "work/look.py").write_text(lookup)
+        names = ["com.apple.SecurityServer", "com.apple.securityd.xpc"]
+        outside = subprocess.run([sys.executable, "-c", lookup, *names], capture_output=True, text=True)
+        self.assertEqual(outside.stdout.strip(), "[True, True]")
+        out, _ = self.inside("python3 look.py " + " ".join(names))
+        self.assertEqual(out.strip(), "[False, False]")
+
     def test_cannot_read_or_write_another_realm(self):
         out, _ = self.inside(f"cat {self.other}/secret; echo x > {self.other}/new; ls {self.tmp}/s")
         self.assertNotIn("canary-file", out)
