@@ -4,7 +4,7 @@ P6 AI Agent Skills — a curated collection of skills, prompts, and tools for AI
 
 ## Structure
 
-```
+```text
 skills/
 ├── coding/
 │   ├── analysis/
