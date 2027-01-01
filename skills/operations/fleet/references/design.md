@@ -26,6 +26,16 @@ A run that never reports its cost counts as its full job budget, so lost runs ca
 
 A runner that is silent for 120 seconds loses its job. Its late answer is refused.
 
+## Epics
+
+An epic is one larger goal with its own dispatcher, workers, and checkers. They take only that epic's jobs, and nobody
+else does. All of a realm's epics share its broker, day budget, and approvals.
+
+```sh
+fleet up p6 --epic search --workers 2
+fleet submit p6 "Search" "Build ..." --plan --epic search
+```
+
 ## Walls
 
 Claude runs with permission prompts off, so the sandbox is the boundary. It wraps the whole Claude process using

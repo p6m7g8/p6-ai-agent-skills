@@ -150,9 +150,9 @@ def run_claude(realm, job, box, ask, token):
     return True, str(final.get("result", "")), cost, session
 
 
-def step(realm, name, role, ask, token, wait=30, run=run_claude, save=handover.save):
+def step(realm, name, role, ask, token, wait=30, run=run_claude, save=handover.save, epic=""):
     """Take and finish one job. Returns the job, or None when there was nothing to do."""
-    job = ask("claim", worker=name, role=role, wait=wait)
+    job = ask("claim", worker=name, role=role, wait=wait, epic=epic)
     if not job:
         return None
     print(f"\n=== #{job['id']} {clean(job['title'])}  ({job['model']}, attempt {job['attempt']})", flush=True)
@@ -181,17 +181,17 @@ def step(realm, name, role, ask, token, wait=30, run=run_claude, save=handover.s
     return job
 
 
-def loop(realm, name, role):
+def loop(realm, name, role, epic=""):
     def ask(op, **args):
         return broker.call(realm.socket, op, **args)
 
     token = secret.read(realm, "claude")
-    ask("hello", name=name, role=role, pid=os.getpid())
+    ask("hello", name=name, role=role, pid=os.getpid(), epic=epic)
     print(f"{realm.name} {name}: waiting for {role} jobs")
     try:
         while True:
             try:
-                step(realm, name, role, ask, token)
+                step(realm, name, role, ask, token, epic=epic)
             except OSError:
                 time.sleep(2)  # broker restarting
     except KeyboardInterrupt:

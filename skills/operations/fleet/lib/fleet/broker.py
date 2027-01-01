@@ -3,6 +3,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import secrets
 import socket
 import socketserver
@@ -17,6 +18,7 @@ LOST_AFTER = 120
 MAX_ATTEMPTS = 3
 MAX_PLAN = 12
 MAX_LINE = 1_000_000
+EPIC = re.compile(r"^[a-z][a-z0-9-]{1,19}$")
 
 
 def last_json(text: str) -> dict:
@@ -34,6 +36,11 @@ def last_json(text: str) -> dict:
     if not isinstance(found, dict):
         raise Refused("reply holds no JSON object")
     return found
+
+
+def check_epic(name):
+    if name and not EPIC.match(name):
+        raise Refused("an epic name is 2 to 20 lowercase letters, digits, and dashes, starting with a letter")
 
 
 class Broker(Gate):
@@ -80,26 +87,27 @@ class Broker(Gate):
             raise Refused(f"repo {repo!r} is not in realm {self.realm.name}")
         if not title.strip() or not prompt.strip():
             raise Refused("title and prompt are required")
+        check_epic(epic)
         with self.change():
             for need in needs:
                 self.job(need)
             return self._add(kind, title, prompt, repo=repo, epic=epic, needs=json.dumps(list(needs)),
                              checked=int(bool(checked and kind == "work")))
 
-    def _pick(self, role):
-        rows = self.db.execute("SELECT * FROM jobs WHERE state = 'queued' ORDER BY id").fetchall()
+    def _pick(self, role, epic):
+        rows = self.db.execute("SELECT * FROM jobs WHERE state = 'queued' AND epic = ? ORDER BY id", (epic,)).fetchall()
         for row in rows:
             if KINDS[row["kind"]] == role and not ledger.waiting_for(self.db, row, self.realm.day_budget_usd):
                 return dict(row)
         return None
 
-    def claim(self, worker, role, wait=0.0):
-        """Hand out one job, waiting up to `wait` seconds for one to appear."""
+    def claim(self, worker, role, wait=0.0, epic=""):
+        """Hand out one job of this epic, waiting up to `wait` seconds. No epic means the jobs outside any epic."""
         if role not in KINDS.values():
             raise Refused(f"unknown role {role!r}")
         deadline = time.monotonic() + min(float(wait), 60)
         while True:
-            with self.change_if_any(role) as job:
+            with self.change_if_any(role, epic) as job:
                 if job:
                     lease, now = secrets.token_hex(16), time.time()
                     self.db.execute(
@@ -115,11 +123,11 @@ class Broker(Gate):
                 self.ready.wait(min(left, 5))
 
     @contextlib.contextmanager
-    def change_if_any(self, role):
+    def change_if_any(self, role, epic):
         with self.lock:
             self.db.execute("BEGIN IMMEDIATE")
             try:
-                yield self._pick(role)
+                yield self._pick(role, epic)
             except BaseException:
                 self.db.execute("ROLLBACK")
                 raise
@@ -262,10 +270,11 @@ class Broker(Gate):
     def quit(self):
         self.stop.set()
 
-    def hello(self, name, role, pid, window=0):
+    def hello(self, name, role, pid, window=0, epic=""):
+        check_epic(epic)
         with self.change():
-            self.db.execute("INSERT OR REPLACE INTO workers VALUES (?, ?, ?, ?, ?)",
-                            (name, role, pid, window, time.time()))
+            self.db.execute("INSERT OR REPLACE INTO workers VALUES (?, ?, ?, ?, ?, ?)",
+                            (name, role, pid, window, time.time(), epic))
 
     def goodbye(self, name):
         with self.change():
