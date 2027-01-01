@@ -10,7 +10,7 @@ import socketserver
 import threading
 import time
 
-from . import intake, ledger
+from . import handover, intake, ledger
 from .gate import Gate, Refused, check_requests
 from .ledger import ENDED
 
@@ -266,6 +266,35 @@ class Broker(Gate):
         ended = time.time() if state in ENDED else None
         self.db.execute("UPDATE jobs SET state = ?, finished = ? WHERE id = ?", (state, ended, job_id))
         self.log(job_id, note)
+        if state in ("done", "failed", "review", "held"):
+            self._news(job_id, state)
+
+    def _news(self, job_id, state):
+        """Tell main when something needs a person or a goal ends. Only ids, states, and fixed words go in."""
+        job = self.db.execute("SELECT kind, title, parent FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        name = self.realm.name
+        show = f"fleet show {name} {job_id}"
+        if state == "held":
+            if job["kind"] == "lookup":
+                what = "lookup answer"
+            elif job["kind"] == "research":
+                what = "web question"
+            else:
+                source = job["title"].split(":")[0]
+                what = f"item from {source if source in intake.SOURCES else 'outside'}"
+            outside = job["kind"] not in ("lookup", "research")
+            words = ' "the user\'s own words on what to do with it"' if outside else ""
+            self._alert("held", job_id, f"#{job_id} held ({what}): do not read it; tell the user to read it with "
+                        f"{show}. If they say yes, run fleet accept {name} {job_id}{words}; if no, run "
+                        f"fleet cancel {name} {job_id}")
+        elif job["parent"] is None:  # a planned job's own end belongs to its dispatcher
+            title = ""
+            if job["kind"] == "plan":  # only a goal a person typed; outside items are never plans
+                title = " (" + intake.line(handover.clean(job["title"])).replace('"', "'")[:40] + ")"
+            step = {"done": f"read the report with {show}",
+                    "failed": f"tell the user; they can read why with {show}",
+                    "review": f"tell the user a person must look, with {show}"}[state]
+            self._alert(state, job_id, f"#{job_id}{title} {state}: {step}")
 
     def _retry(self, job, why):
         """Run again, unless it may have written something or has used its attempts."""
@@ -418,7 +447,7 @@ class Broker(Gate):
 
 ADMIN_OPS = {"submit", "claim", "beat", "finish", "cancel", "retry", "offer",
              "accept", "note", "hello", "goodbye", "job", "write", "decide",
-             "claim_write", "finish_write", "outcomes", "untold", "told", "quit"}
+             "claim_write", "finish_write", "outcomes", "untold", "told", "alerts", "delivered", "quit"}
 
 
 class Handler(socketserver.StreamRequestHandler):

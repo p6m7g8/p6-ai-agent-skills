@@ -82,6 +82,23 @@ class Gate:
         self.db.execute(f"UPDATE writes SET {sets} WHERE id = ?", (state, *more.values(), write_id))
         self.log(self.write(write_id)["job"], f"write D{write_id}: {note}")
 
+    def _alert(self, kind, job, text):
+        """Record news for main, in the change that causes it. The text has only ids, states, and fixed words."""
+        self.db.execute("INSERT INTO alerts (ts, kind, job, text) VALUES (?, ?, ?, ?)", (time.time(), kind, job, text))
+
+    def alerts(self, wait=0.0):
+        """Alerts not yet handed to main. Slack's `untold` is a separate mark, so neither uses up the other's news."""
+        return self._until(self._alerts, wait)
+
+    def _alerts(self):
+        rows = self.db.execute("SELECT id, kind, job, text FROM alerts WHERE delivered = 0 ORDER BY id LIMIT 50")
+        return [dict(r) for r in rows]
+
+    def delivered(self, ids):
+        with self.change():
+            for one in ids:
+                self.db.execute("UPDATE alerts SET delivered = 1 WHERE id = ?", (int(one),))
+
     def decide(self, write_id, sha, yes, by):
         """Record a person's answer about the exact payload they were shown."""
         with self.change():
