@@ -1,0 +1,146 @@
+"""The `fleet` command."""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from . import broker, config, handover, launcher, runner, sandbox, top
+
+BIN = Path(__file__).resolve().parents[2] / "bin/fleet"
+
+
+def init(realm, args):
+    missing = [t for t in ("node", "npm", "claude", "git", "osascript") if not shutil.which(t)]
+    if missing:
+        raise SystemExit(f"missing tools: {', '.join(missing)}")
+    sandbox.install(realm)
+    print(f"{realm.name} is ready. Next: fleet login {realm.name}")
+
+
+def login(realm, args):
+    print("In another window run `claude setup-token`, then paste the token here. It is not shown.")
+    subprocess.run(["security", "add-generic-password", "-U", "-s", realm.keychain_service, "-a", realm.name, "-w"],
+                   check=True)
+
+
+def running(realm) -> bool:
+    try:
+        broker.call(realm.socket, "job", job_id=0)
+    except broker.Refused:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def start_broker(realm):
+    if running(realm):
+        return
+    realm.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(realm.state / "broker.log", "a", encoding="utf-8") as log:
+        subprocess.Popen([sys.executable, "-B", str(BIN), "broker", realm.name], stdout=log, stderr=log,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+    for _ in range(50):
+        if running(realm):
+            return
+        time.sleep(0.1)
+    raise SystemExit(f"the broker did not start; see {realm.state}/broker.log")
+
+
+def up(realm, args):
+    runner.token_for(realm)
+    start_broker(realm)
+    windows = launcher.Windows(realm)
+    plan = [("top", f"{BIN} top {realm.name}")]
+    plan += [(n, f"{BIN} worker {realm.name} {n} {n.rstrip('0123456789')}") for n in
+             ["dispatcher1", *(f"worker{i + 1}" for i in range(args.workers or 1)), "checker1"]]
+    if (args.workers or 1) > realm.max_workers:
+        raise SystemExit(f"{realm.name} allows at most {realm.max_workers} workers")
+    for name, command in plan:
+        if name not in windows.all():
+            windows.open(name, command)
+    print(f"{realm.name}: {len(windows.all())} windows open")
+
+
+def down(realm, args):
+    windows = launcher.Windows(realm)
+    for name in list(windows.all()):
+        windows.close(name)
+    pid = realm.state / "broker.pid"
+    if running(realm) and pid.exists():
+        os.kill(int(pid.read_text()), 15)
+    print(f"{realm.name} is down. Queued jobs are kept.")
+
+
+def submit(realm, args):
+    prompt = sys.stdin.read() if args.prompt == "-" else args.prompt
+    job = broker.call(realm.socket, "submit", title=args.title, prompt=prompt, repo=args.repo,
+                      kind="plan" if args.plan else "work")
+    print(f"#{job}")
+
+
+def show(realm, args):
+    job = broker.call(realm.socket, "job", job_id=args.id)
+    print(f"#{job['id']} {job['state']}  ${job['cost']:.2f}\n{runner.clean(job['result'])}")
+
+
+def get(realm, args):
+    """Git data stays behind: a git command run on it could start a program the worker planted."""
+    if Path(args.folder).exists():
+        raise SystemExit(f"fleet: {args.folder} already exists")
+    job = broker.call(realm.socket, "job", job_id=args.id)
+    handover.restore(handover.archive_of(runner.box_of(realm, job)), "work", Path(args.folder), skip=(".git", ".needs"))
+    print(f"copied the files of #{job['id']} to {args.folder}")
+
+
+def status(realm, args):
+    for _, line in top.render(realm, top.snapshot(realm), 120, everything=True)[0][:-1]:
+        print(line.rstrip())
+
+
+def serve(realm, args):
+    (realm.state / "broker.pid").write_text(str(os.getpid()))
+    broker.serve(realm)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="fleet", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    def add(name, run, text):
+        sub = commands.add_parser(name, help=text)
+        sub.add_argument("realm")
+        sub.set_defaults(run=run)
+        return sub
+
+    add("init", init, "install the sandbox for a realm")
+    add("login", login, "store this realm's Claude login in the Keychain")
+    add("up", up, "open the fleet's windows").add_argument("--workers", type=int)
+    add("down", down, "close the fleet's windows and stop its broker")
+    one = add("submit", submit, "queue a job")
+    one.add_argument("title")
+    one.add_argument("prompt", help="the job, or - to read it from standard input")
+    one.add_argument("--repo", default="", help="a repo named in the realm config")
+    one.add_argument("--plan", action="store_true", help="let the dispatcher split it first")
+    add("show", show, "print one job's result").add_argument("id", type=int)
+    copy = add("get", get, "copy a finished job's files to a new folder")
+    copy.add_argument("id", type=int)
+    copy.add_argument("folder")
+    add("cancel", lambda r, a: broker.call(r.socket, "cancel", job_id=a.id), "cancel a job").add_argument(
+        "id", type=int)
+    add("status", status, "print the fleet once")
+    add("top", lambda r, a: top.run(r, launcher.Windows(r)), "watch the fleet")
+    add("broker", serve, "run the broker (started by up)")
+    work = add("worker", lambda r, a: runner.loop(r, a.name, a.role), "run one worker (started by up)")
+    work.add_argument("name")
+    work.add_argument("role", choices=config.ROLES)
+    args = parser.parse_args(argv)
+    try:
+        args.run(config.load(args.realm), args)
+    except (config.ConfigError, handover.HandoverError, sandbox.SandboxError, broker.Refused) as exc:
+        raise SystemExit(f"fleet: {exc}") from None
+    except (FileNotFoundError, ConnectionRefusedError) as exc:
+        raise SystemExit(f"fleet: is it up? ({exc})") from None
