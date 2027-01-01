@@ -118,6 +118,39 @@ class BrokerTest(RealmCase):
         with self.assertRaises(broker.Refused):
             self.b.finish(old["id"], old["lease"], True)
 
+    def test_finished_is_set_only_in_an_ending_state(self):
+        one = self.b.submit("t", "p")
+        self.assertIsNone(self.b.job(one)["finished"])
+        job = self.b.claim("t", "worker")
+        self.assertIsNone(self.b.job(one)["finished"])
+        self.b.finish(job["id"], job["lease"], False, "boom")
+        self.assertEqual(self.state(one), "queued")
+        self.assertIsNone(self.b.job(one)["finished"])
+        self.run_one("worker")
+        self.assertEqual(self.state(one), "checking")
+        self.assertIsNone(self.b.job(one)["finished"])
+        before = time.time()
+        self.run_one("checker", '{"verdict": "pass"}')
+        self.assertEqual(self.state(one), "done")
+        self.assertGreaterEqual(self.b.job(one)["finished"], before)
+
+    def test_job_lost_until_out_of_attempts_gets_a_finished_time(self):
+        one = self.b.submit("t", "p")
+        for _ in range(3):
+            self.b.claim("t", "worker")
+            self.assertIsNone(self.b.job(one)["finished"])
+            self.b.reap(time.time() + 500)
+        self.assertEqual(self.state(one), "failed")
+        self.assertIsNotNone(self.b.job(one)["finished"])
+
+    def test_retry_by_a_person_clears_finished(self):
+        one = self.b.submit("t", "p")
+        for _ in range(3):
+            self.run_one("worker", "boom", ok=False)
+        self.assertIsNotNone(self.b.job(one)["finished"])
+        self.b.retry(one)
+        self.assertIsNone(self.b.job(one)["finished"])
+
     def test_job_that_may_have_written_is_never_rerun(self):
         one = self.b.submit("t", "p")
         self.b.claim("t", "worker")
@@ -149,6 +182,14 @@ class BrokerTest(RealmCase):
         self.b.submit("b", "p")
         self.run_one("worker", cost=self.realm.day_budget_usd)
         self.assertIsNone(self.b.claim("t", "worker"))
+
+    def test_cancelling_a_job_cancels_what_needs_it(self):
+        one = self.b.submit("a", "p")
+        two = self.b.submit("b", "p", needs=[one])
+        three = self.b.submit("c", "p", needs=[one, two])
+        other = self.b.submit("d", "p")
+        self.b.cancel(one)
+        self.assertEqual([self.state(n) for n in (one, two, three, other)], ["cancelled"] * 3 + ["queued"])
 
     def test_cancelled_parent_stays_cancelled(self):
         one = self.b.submit("t", "p")
