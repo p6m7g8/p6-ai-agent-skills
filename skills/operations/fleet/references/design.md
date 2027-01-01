@@ -180,6 +180,10 @@ with `fleet show` and runs `fleet accept`. Until then no model sees it. `fleet c
 | `hubspot` | Companies and deals, never contacts |
 | `rocketlane` | Projects |
 | `intercom` | Published help articles, never conversations, contacts, or companies |
+| `slack` | Matching messages and thread replies in the listed channels, 7 days back, the newest 100 |
+
+`slack_channels` in the realm config lists the channel ids to read, and the search words never pick one. Slack lists
+only top level messages by date, so new replies in a thread whose first message is over 7 days old are not found.
 
 Airbase is left out because its API reference is not public.
 
@@ -205,8 +209,8 @@ go straight in.
 person runs `fleet accept REALM ID "what to do"`, or `fleet cancel`. Its text stays inside an untrusted block. At most 20
 items wait at once; the rest come in later.
 
-Two realms may not share a folder, a GitHub project, or a Google login, and no folder may sit inside another realm's.
-The fleet refuses to start if they do.
+Two realms may not share a folder, a GitHub project, an Atlassian site, a Slack channel, or a Google login, and no
+folder may sit inside another realm's. The fleet refuses to start if they do.
 
 ## Alerts
 

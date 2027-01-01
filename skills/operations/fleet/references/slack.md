@@ -39,3 +39,13 @@ text is always literal: a mention, link or `*bold*` in it is shown as typed, nev
 A long request is split over several messages marked `part 2 of 3`. Only the last has the buttons, after everything
 has been shown. If it would need more than 6 messages, or Slack refuses it, there are no buttons: the DM gives a short
 summary, and says that main will show it in chat, where the user answers `yes D3` or `no D3`.
+
+## Reading channels
+
+The `slack` lookup reads channel history with its own token. Do not add scopes to the app above.
+
+1. In the realm's own workspace, make a separate Slack app with only the bot scopes `channels:history` and
+   `groups:history`. Install it, and invite it to each channel to be read.
+2. Run `fleet login REALM slack-read` and paste the bot token.
+3. In the realm config, list the channel ids in `slack_channels` and add `slack` to `lookups`. Realms may not share a
+   channel.

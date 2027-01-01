@@ -8,15 +8,18 @@ from pathlib import Path
 NAME = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 MODEL = re.compile(r"^claude-[a-z0-9-]{3,40}$")
 SLUG = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
+CHANNEL = re.compile(r"[CG][A-Z0-9]{8,20}")
 CLOUD = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 CAN_ALLOW = {"github.draft_pr"}
 ROLES = ("dispatcher", "worker", "checker")
 KEYS = {"name", "color", "max_workers", "models", "job_budget_usd", "day_budget_usd", "repos", "domains",
-        "github", "allow", "slack_user", "inputs", "gws_config", "research", "lookups", "atlassian", "efforts"}
+        "github", "allow", "slack_user", "inputs", "gws_config", "research", "lookups", "atlassian", "efforts",
+        "slack_channels"}
 INPUTS = ("gcal",)
 # Each source, and the setting it needs besides its token.
 LOOKUPS = {"gmail": "gws_config", "gcal": "gws_config", "gdrive": "gws_config", "jira": "atlassian",
-           "confluence": "atlassian", "hubspot": "", "rocketlane": "", "intercom": ""}
+           "confluence": "atlassian", "hubspot": "", "rocketlane": "", "intercom": "",
+           "slack": "slack_channels"}
 RESEARCH = ("off", "ask", "free")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # the values of claude --effort
 
@@ -44,6 +47,7 @@ class Realm:
     lookups: tuple = ()
     atlassian: dict = field(default_factory=dict)
     efforts: dict = field(default_factory=dict)
+    slack_channels: tuple = ()
 
     @property
     def state(self) -> Path:
@@ -111,7 +115,7 @@ def parse(raw: dict) -> Realm:
         raise ConfigError(f"lookups may only be {sorted(LOOKUPS)}")
     for source in lookups:
         if LOOKUPS[source] and not raw.get(LOOKUPS[source]):
-            raise ConfigError(f"{source} lookups need {LOOKUPS[source]}, this realm's own login")
+            raise ConfigError(f"{source} lookups need {LOOKUPS[source]} in this realm's config")
     atlassian = raw.get("atlassian", {})
     if atlassian and not (isinstance(atlassian, dict) and set(atlassian) == {"cloud_id", "user"}
                           and CLOUD.match(str(atlassian["cloud_id"])) and "@" in str(atlassian["user"])):
@@ -120,9 +124,14 @@ def parse(raw: dict) -> Realm:
     if not isinstance(efforts, dict) or not all(r in ROLES for r in efforts) \
             or not all(isinstance(e, str) and e in EFFORTS for e in efforts.values()):
         raise ConfigError(f"efforts must map some of {ROLES} to one of {EFFORTS}")
+    channels = raw.get("slack_channels", [])
+    if not isinstance(channels, list) or not all(isinstance(c, str) and CHANNEL.fullmatch(c) for c in channels):
+        raise ConfigError("slack_channels must be a list of channel ids, such as C01234ABCDE")
+    if len(set(channels)) != len(channels):
+        raise ConfigError("slack_channels lists a channel twice")
     return Realm(name, color, dict(models), workers, float(budgets[0]), float(budgets[1]), repos, domains,
                  dict(github), allow, user, inputs, str(Path(gws).expanduser()) if gws else "",
-                 research, lookups, dict(atlassian), dict(efforts))
+                 research, lookups, dict(atlassian), dict(efforts), tuple(channels))
 
 
 def load(name: str) -> Realm:
@@ -154,17 +163,22 @@ def within(path: str, folder: str) -> bool:
 
 
 def refuse_overlap(realm, other):
-    """Two realms may not share a folder, hold one inside the other, or share a GitHub project."""
+    """Two realms may not share a folder, nest one in another, or share a GitHub, Atlassian or Slack resource."""
     try:
         raw = json.loads(other.read_text())
         theirs = [str(Path(p).expanduser()) for p in [*raw.get("repos", {}).values(), raw.get("gws_config")] if p]
         projects = {slug.lower() for slug in raw.get("github", {}).values()}
         projects.add(raw.get("atlassian", {}).get("cloud_id"))
+        channels = raw.get("slack_channels", [])
+        if not isinstance(channels, list):
+            raise TypeError("slack_channels is not a list")
+        projects.update(channels)
     except (ValueError, AttributeError, TypeError) as exc:
         raise ConfigError(f"cannot check {other} for overlap: {exc}") from None
     ours = [p for p in [*realm.repos.values(), realm.gws_config] if p]
     shared = [a for a in ours for b in theirs if within(a, b) or within(b, a)]
     shared += [slug for slug in realm.github.values() if slug.lower() in projects]
     shared += [site for site in [realm.atlassian.get("cloud_id")] if site and site in projects]
+    shared += [c for c in realm.slack_channels if c in projects]
     if shared:
         raise ConfigError(f"{realm.name} shares {sorted(shared)} with {other.stem}; realms must not overlap")

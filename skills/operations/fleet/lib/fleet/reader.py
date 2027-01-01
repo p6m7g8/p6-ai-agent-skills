@@ -8,7 +8,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from . import broker, mail, runner, secret
+from . import broker, mail, runner, secret, slack_read
 from .handover import clean
 from .inbox import gws
 
@@ -121,8 +121,14 @@ def gmail(realm, words, now, read=gws):
     return mail.gmail(realm, words, now, read)
 
 
+def slack(realm, words, now, read=fetch, token=secret.read):
+    """Messages and thread replies from the channels the realm lists, for the last 7 days."""
+    return slack_read.search(realm, words, now, read, token)
+
+
 SEARCHES = {"gmail": gmail, "gcal": gcal, "gdrive": gdrive, "jira": jira, "confluence": confluence,
-            "hubspot": hubspot, "rocketlane": rocketlane, "intercom": intercom}
+            "hubspot": hubspot, "rocketlane": rocketlane, "intercom": intercom,
+            "slack": slack}
 
 
 def answer(realm, prompt, now=None, searches=SEARCHES) -> str:

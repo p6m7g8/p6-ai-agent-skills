@@ -44,6 +44,48 @@ class ConfigTest(RealmCase):
         self.assertNotEqual(self.realm.keychain_service("claude"), other.keychain_service("claude"))
 
 
+class SlackConfigTest(RealmCase):
+    CHANNEL = "CTESTROOM1"
+
+    def good(self, **change):
+        return config.parse({**RAW, "lookups": ["slack"], "slack_channels": [self.CHANNEL], **change})
+
+    def test_slack_needs_channels(self):
+        for change in ({"slack_channels": []}, {"slack_channels": None}):
+            with self.assertRaisesRegex(config.ConfigError, "slack lookups need slack_channels in"):
+                self.good(**change)
+        with self.assertRaises(config.ConfigError):
+            config.parse({**RAW, "lookups": ["slack"]})
+
+    def test_bad_channels_are_refused(self):
+        for bad in (["CTESTROOM1\n"], ["DTESTROOM1"], ["#general"], [5], [None], "CTESTROOM1", {"CTESTROOM1": 1},
+                    ["CTESTROOM1", "CTESTROOM1"], ["ctestroom1"], ["C123"]):
+            with self.assertRaises(config.ConfigError, msg=bad):
+                self.good(slack_channels=bad)
+
+    def test_good_channels_are_kept_as_a_tuple(self):
+        realm = self.good(slack_channels=[self.CHANNEL, "GTESTROOM1"])
+        self.assertEqual(realm.slack_channels, (self.CHANNEL, "GTESTROOM1"))
+        self.assertEqual(config.parse(RAW).slack_channels, ())
+
+    def test_realms_share_no_channel(self):
+        (self.tmp / "c").mkdir()
+        mine = {**RAW, "name": "alpha", "repos": {}, "github": {}, "lookups": ["slack"],
+                "slack_channels": [self.CHANNEL]}
+        (self.tmp / "c/alpha.json").write_text(json.dumps(mine))
+        theirs = {**mine, "name": "beta", "slack_channels": ["C9999999999", self.CHANNEL]}
+        (self.tmp / "c/beta.json").write_text(json.dumps(theirs))
+        with self.assertRaisesRegex(config.ConfigError, "overlap"):
+            config.load("alpha")
+        theirs["slack_channels"] = ["C9999999999"]
+        (self.tmp / "c/beta.json").write_text(json.dumps(theirs))
+        self.assertEqual(config.load("alpha").slack_channels, (self.CHANNEL,))
+        theirs["slack_channels"] = "CTESTROOM1"
+        (self.tmp / "c/beta.json").write_text(json.dumps(theirs))
+        with self.assertRaisesRegex(config.ConfigError, "cannot check"):
+            config.load("alpha")
+
+
 class PublicRepoTest(unittest.TestCase):
     def test_no_private_names_or_secrets(self):
         """This repo is public. Org details belong in each org's private repo."""
