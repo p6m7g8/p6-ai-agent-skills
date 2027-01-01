@@ -121,15 +121,17 @@ Claude runs with permission prompts off, so the sandbox is the boundary. It wrap
 When a job ends, everything left in its sandbox is killed. A finished job's work is packed once, from inside its
 sandbox. The checker, later jobs, and `fleet get` read only that archive, and nothing outside a sandbox follows a
 worker's links. It is written under a temporary name (`ID.N.part`) and renamed once whole, so a retry never reads
-half of one. A `work` attempt that stopped at the job budget is packed too, best effort, so its progress is kept.
+half of one. A `work` attempt whose run ended in failure (the job budget, the 30 minute limit, a kill, or any other
+error) is packed too, best effort, so its progress is kept; a failed pack never changes the reason. An attempt that
+failed with `could not run` is not packed, because its box may be half filled.
 
 A retry of a `work` job starts from the newest earlier attempt that left an archive, restored with `.git` and never
 touched by git outside a sandbox (a resumed start writes nothing through its paths). An attempt with no archive, or a
 broken one, is passed over; with none usable the start is fresh. A GitHub repo's `base` file is copied from that box.
 The prompt then says the folder holds earlier work, which may be unfinished, so a small fix stays small. Each retry
 keeps the reasons of earlier attempts in the ledger's `reasons` column (each up to 4000 characters, no repeats, at most
-6; a runner failure never pushes out a checker's reason). The prompt lists them oldest first, and `fleet show` and
-`outcomes` add them to a failed job's report.
+6; over that, the oldest runner reason goes first, and the oldest checker reason only when no runner one is left).
+The prompt lists them oldest first, and `fleet show` and `outcomes` add them to a failed job's report.
 
 `tests/test_escape.py` tries to get through each one. If a new runtime version changes its profile, the fleet refuses
 to start until the added denials are checked again.

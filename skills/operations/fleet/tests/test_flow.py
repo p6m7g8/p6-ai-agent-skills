@@ -251,6 +251,33 @@ class ResumeTest(FlowTest):
         self.assertIn("already holds the work of attempt 1", prompt)
         self.assertIn("checker said: typo", prompt)
 
+    def test_any_failed_run_is_saved_and_raises_no_budget_alert(self):
+        def killed(realm, job, box, ask, token):
+            (box / "work/try2").write_text("x")
+            return False, "Claude stopped early (exit -15)", 0.5, ""
+        self.failed_check()
+        self.go("worker", "", run=killed)
+        self.go("worker", "z")
+        prompt, files = self.seen[-1]
+        self.assertTrue({"try1", "try2"} <= files)
+        self.assertIn("already holds the work of attempt 2", prompt)
+        self.assertIn("Claude stopped early (exit -15)", prompt)
+        self.assertEqual([a for a in self.b.alerts() if a["kind"] == "jobbudget"], [])
+
+    def test_a_run_that_raises_is_not_saved(self):
+        self.b.submit("t", "p")
+        save = mock.Mock()
+        self.go("worker", "", save=save, run=mock.Mock(side_effect=OSError("no box")))
+        save.assert_not_called()
+        self.assertIn("could not run: no box", self.b.job(1)["feedback"])
+
+    def test_when_saving_a_failed_run_fails_its_reason_stays(self):
+        bad = mock.Mock(side_effect=OSError("disk"))
+        self.b.submit("t", "p")
+        self.go("worker", "", save=bad, run=lambda *a: (False, "Claude stopped early (exit -15)", 0.5, ""))
+        self.assertEqual(bad.call_count, 1)
+        self.assertIn("stopped early", self.b.job(1)["feedback"])
+
     def test_a_broken_archive_falls_back_to_an_older_one_and_then_to_a_fresh_start(self):
         self.failed_check()
         self.go("worker", "y")

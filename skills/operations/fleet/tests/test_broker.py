@@ -118,6 +118,12 @@ class BrokerTest(RealmCase):
         with self.assertRaises(broker.Refused):
             self.b.finish(old["id"], old["lease"], True)
 
+    def test_a_silent_runners_reason_is_stored_as_the_runners(self):
+        self.b.submit("t", "p")
+        self.b.claim("t", "worker")
+        self.b.reap(time.time() + 500)
+        self.assertEqual([one["by"] for one in broker.reasons_of(self.b.job(1))], ["runner"])
+
     def test_finished_is_set_only_in_an_ending_state(self):
         one = self.b.submit("t", "p")
         self.assertIsNone(self.b.job(one)["finished"])

@@ -434,7 +434,8 @@ class Broker(Gate):
             for row in rows:
                 self.db.execute("UPDATE jobs SET lease = '' WHERE id = ?", (row["id"],))
                 self._charge_unknown(row)
-                self._retry(dict(row), "its runner went silent; an earlier try may have partly finished")
+                self._retry(dict(row), "its runner went silent; an earlier try may have partly finished",
+                            runner=True)
             return len(rows)
 
     def _charge_unknown(self, job):
