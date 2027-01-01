@@ -12,6 +12,8 @@ HELP = {
     "hubspot": "Paste a HubSpot private app token that can only read companies and deals. It is not shown.",
     "rocketlane": "Paste a Rocketlane API key. It is not shown.",
     "intercom": "Paste an Intercom access token that can only read articles. It is not shown.",
+    "slack-read": "Paste the token of a Slack app that only has channels:history, and groups:history for private"
+                  " channels. It is not shown.",
     "slack-bot": "Paste the Slack bot token. See references/slack.md. It is not shown.",
     "slack-app": "Paste the Slack app-level token. See references/slack.md. It is not shown.",
 }
