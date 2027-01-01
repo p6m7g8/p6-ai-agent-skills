@@ -4,7 +4,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-VERSION = 3  # raise this with every change to SCHEMA
+VERSION = 4  # raise this with every change to SCHEMA
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL,
@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   created REAL NOT NULL, started REAL, beat REAL, finished REAL,
   result TEXT NOT NULL DEFAULT '', feedback TEXT NOT NULL DEFAULT '', cost REAL NOT NULL DEFAULT 0,
   session TEXT NOT NULL DEFAULT '', wrote INTEGER NOT NULL DEFAULT 0,
-  writes TEXT NOT NULL DEFAULT '[]');
+  writes TEXT NOT NULL DEFAULT '[]',
+  round INTEGER NOT NULL DEFAULT 0, base INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, id);
 CREATE TABLE IF NOT EXISTS events (ts REAL NOT NULL, job INTEGER, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS spend (ts REAL NOT NULL, job INTEGER, usd REAL NOT NULL);
@@ -26,6 +27,7 @@ CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY, ts REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS workers (name TEXT PRIMARY KEY, role TEXT, pid INTEGER, window INTEGER, seen REAL,
   epic TEXT NOT NULL DEFAULT '');
 """
+ENDED = ("done", "failed", "cancelled", "review")
 
 
 class VersionError(Exception):
@@ -82,14 +84,32 @@ def done_today(db: sqlite3.Connection) -> int:
     return db.execute("SELECT COUNT(*) FROM jobs WHERE state = 'done' AND finished >= ?", (midnight(),)).fetchone()[0]
 
 
+def stuck(db: sqlite3.Connection, job) -> bool:
+    """Whether a queued job needs one that ended badly, directly or through others, so only a person can free it."""
+    for need in json.loads(job["needs"]):
+        row = db.execute("SELECT state, needs FROM jobs WHERE id = ?", (need,)).fetchone()
+        if row["state"] in ENDED[1:] or (row["state"] == "queued" and stuck(db, row)):
+            return True
+    return False
+
+
+def still_open(db: sqlite3.Connection, goal_id: int) -> list:
+    """The planned jobs of a goal that have not ended and still can."""
+    rows = db.execute("SELECT id, state, needs FROM jobs WHERE parent = ? ORDER BY id", (goal_id,)).fetchall()
+    return [r["id"] for r in rows if r["state"] not in ENDED and not (r["state"] == "queued" and stuck(db, r))]
+
+
 def waiting_for(db: sqlite3.Connection, job, day_budget: float) -> str:
     """Why a queued job cannot start, or "" if it can. The broker and the viewer both ask here, so they agree."""
     if spent_today(db) >= day_budget:
         return "day budget spent"
     for need in json.loads(job["needs"]):
         state = db.execute("SELECT state FROM jobs WHERE id = ?", (need,)).fetchone()[0]
-        if state in ("failed", "review", "cancelled"):
+        if state in ENDED[1:]:
             return f"blocked: #{need} is {state}"
         if state != "done":
             return f"needs #{need}"
+    left = still_open(db, job["id"]) if job["kind"] == "plan" else []
+    if left:
+        return "waits for its jobs: " + ", ".join(f"#{n}" for n in left)
     return ""

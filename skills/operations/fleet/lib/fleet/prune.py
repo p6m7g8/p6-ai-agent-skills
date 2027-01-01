@@ -24,6 +24,8 @@ def kept(db) -> set:
             keep.update(n for n in json.loads(job["needs"]) if isinstance(n, int))
         except (ValueError, TypeError):
             pass
+    goals = f"SELECT id FROM jobs WHERE kind = 'plan' AND state IN ({marks})"  # a later round may build on any of these
+    keep.update(row[0] for row in db.execute(f"SELECT id FROM jobs WHERE parent IN ({goals})", OPEN))
     marks = ",".join("?" * len(LIVE_WRITES))
     keep.update(row[0] for row in db.execute(f"SELECT job FROM writes WHERE state IN ({marks})", LIVE_WRITES))
     return keep

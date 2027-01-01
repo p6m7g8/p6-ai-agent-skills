@@ -27,6 +27,24 @@ A run that never reports its cost counts as its full job budget, so lost runs ca
 
 A runner that is silent for 120 seconds loses its job. Its late answer is refused.
 
+## Goals
+
+A goal belongs to a dispatcher from start to end. It stays one job in the ledger, and each round is a fresh Claude:
+
+1. The dispatcher reads the goal and plans jobs. The goal is then `queued` again and says which jobs it waits for.
+2. When none of them can go on without a person's retry, the goal goes back to its dispatcher with what each job said.
+   A failed, cancelled, or `review` job counts as ended. Queued jobs stuck behind one are cancelled at that moment, so a
+   later retry cannot start the old plan beside the new one.
+3. The dispatcher plans more, or finishes with a report. The goal is then `done`, and `fleet show` prints the report.
+
+One goal gets at most 3 plans of at most 12 jobs. After the third, only a report is accepted. Each round has its own
+3 attempts, and a dispatcher that uses them up leaves the goal `failed`. The day budget covers every round.
+
+Cancelling a goal also cancels all its open jobs and their checks. A cancelled goal never comes back.
+
+A dispatcher never sees a lookup answer that a person did not accept. After its first round it has read results, which
+may be private or written by strangers, so its web questions are then `held` even when `research` is `free`.
+
 ## Epics
 
 An epic is one larger goal with its own dispatcher, workers, and checkers. They take only that epic's jobs, and nobody
@@ -115,8 +133,9 @@ get its answer as untrusted text in `.needs/ID/answer.md`. Search is its only to
 use, and it can reach no host but Claude's own.
 
 `research` in the realm config is `off` (the default), `ask`, or `free`. The dispatcher has read the repo, so a question
-it writes could carry something out. With `ask`, each such question is `held` until a person reads it with `fleet show`
-and runs `fleet accept`. Questions a person submits with `--research` go straight in.
+it writes could carry something out. With `ask`, and after a goal's first round also with `free`, each such question is
+`held` until a person reads it with `fleet show` and runs `fleet accept`. Questions a person submits with `--research`
+go straight in.
 
 ## Items from outside
 
