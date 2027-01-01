@@ -4,7 +4,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-VERSION = 4  # raise this with every change to SCHEMA
+VERSION = 6  # raise this with every change to SCHEMA
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL,
@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   created REAL NOT NULL, started REAL, beat REAL, finished REAL,
   result TEXT NOT NULL DEFAULT '', feedback TEXT NOT NULL DEFAULT '', cost REAL NOT NULL DEFAULT 0,
   session TEXT NOT NULL DEFAULT '', wrote INTEGER NOT NULL DEFAULT 0,
-  writes TEXT NOT NULL DEFAULT '[]',
+  writes TEXT NOT NULL DEFAULT '[]', reasons TEXT NOT NULL DEFAULT '[]',
   round INTEGER NOT NULL DEFAULT 0, base INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, id);
 CREATE TABLE IF NOT EXISTS events (ts REAL NOT NULL, job INTEGER, text TEXT NOT NULL);
@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS writes (
   id INTEGER PRIMARY KEY, job INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT NOT NULL, sha TEXT NOT NULL,
   state TEXT NOT NULL, asked REAL NOT NULL, expires REAL NOT NULL, decided REAL, decider TEXT NOT NULL DEFAULT '',
   result TEXT NOT NULL DEFAULT '', told INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS alerts (
+  id INTEGER PRIMARY KEY, ts REAL NOT NULL, kind TEXT NOT NULL, job INTEGER, text TEXT NOT NULL,
+  delivered INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY, ts REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS workers (name TEXT PRIMARY KEY, role TEXT, pid INTEGER, window INTEGER, seen REAL,
   epic TEXT NOT NULL DEFAULT '');
@@ -59,6 +62,8 @@ def connect(path: Path) -> sqlite3.Connection:
     db.execute("PRAGMA synchronous=FULL")
     db.executescript(f"BEGIN; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;")
     add_missing(db)
+    if 0 < found < 5:  # alerts began at version 5; a budget already spent must not be announced as news
+        db.execute("INSERT OR IGNORE INTO seen VALUES (?, ?)", (budget_key(), time.time()))
     path.chmod(0o600)
     return db
 
@@ -74,6 +79,11 @@ def read_only(path: Path) -> sqlite3.Connection:
 def midnight() -> float:
     now = time.localtime()
     return time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+def budget_key() -> str:
+    """The `seen` key that says today's spent budget has been announced."""
+    return "budget:" + time.strftime("%Y-%m-%d")
 
 
 def spent_today(db: sqlite3.Connection) -> float:

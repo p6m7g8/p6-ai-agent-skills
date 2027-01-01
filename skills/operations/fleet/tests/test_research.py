@@ -58,6 +58,9 @@ class ResearchTest(RealmCase):
             worker, researcher = (sandbox.claude_argv("m", 1, "s", web) for web in (False, True))
         self.assertIn("WebSearch", worker[worker.index("--disallowedTools") + 1])
         self.assertEqual(researcher[researcher.index("--tools") + 1], "WebSearch")
+        self.assertNotIn("--effort", worker)
+        with mock.patch.object(sandbox.shutil, "which", lambda name: "/bin/echo"):
+            self.assertEqual(sandbox.claude_argv("m", 1, "s", effort="max")[-4:-2], ["--effort", "max"])
         realm = config.parse({**RAW, "domains": ["pypi.org"]})
         worker, researcher = (sandbox.profile(realm, self.tmp, web)["network"]["allowedDomains"]
                               for web in (False, True))

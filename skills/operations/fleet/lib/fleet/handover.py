@@ -33,8 +33,9 @@ def save(realm, box: Path, limit=MAX_BYTES):
                                       "--no-read-sparse", "-C", str(box), *parts],
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     size, whole = 0, False
+    part = box.with_suffix(box.suffix + ".part")  # a retry reads the archive name only once it is whole
     try:
-        with open(archive_of(box), "wb") as out:
+        with open(part, "wb") as out:
             while block := proc.stdout.read(1 << 20):
                 size += len(block)
                 if size > limit:
@@ -42,13 +43,14 @@ def save(realm, box: Path, limit=MAX_BYTES):
                 out.write(block)
         if proc.wait() or not size:  # a packer that was cut off leaves a file that still looks complete
             raise HandoverError("the work could not be packed in full; was a file unreadable, or a socket left behind?")
+        os.replace(part, archive_of(box))
         whole = True
     finally:
         proc.stdout.close()
         if not whole:
             proc.terminate()
             proc.wait()
-            archive_of(box).unlink(missing_ok=True)
+            part.unlink(missing_ok=True)
 
 
 def restore(archive: Path, part: str, dest: Path, skip=()):

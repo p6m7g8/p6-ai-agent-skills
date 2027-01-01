@@ -1,6 +1,7 @@
 import io
 import os
 import subprocess
+import sys
 import tarfile
 import unittest
 from unittest import mock
@@ -142,6 +143,33 @@ class QuietGitTest(RealmCase):
         self.assertEqual(control.stdout.strip(), "owned")
         with self.assertRaises(handover.HandoverError):
             handover.quiet_git(self.tmp, "owned")
+
+
+class PartTest(RealmCase):
+    """save writes to a temporary name and renames it, so nobody reads half an archive. tar runs without a sandbox."""
+
+    def save(self, **more):
+        box = self.tmp / "58.1"
+        (box / "work").mkdir(parents=True)
+        (box / "work/f").write_text("data")
+        def popen(realm, box, argv, **how):
+            if sys.platform != "darwin":
+                argv = [a for a in argv if a not in ("--no-mac-metadata", "--no-read-sparse")]
+            return subprocess.Popen(argv, **how)
+
+        with mock.patch.object(handover.sandbox, "popen", popen):
+            handover.save(None, box, **more)
+        return box
+
+    def test_the_archive_appears_whole_and_no_part_is_left(self):
+        box = self.save()
+        self.assertEqual(handover.read(handover.archive_of(box), "work/f", 99), b"data")
+        self.assertFalse((self.tmp / "58.1.part").exists())
+
+    def test_a_failed_save_leaves_neither(self):
+        with self.assertRaises(handover.HandoverError):
+            self.save(limit=10)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir() if p.name.startswith("58")), ["58.1"])
 
 
 if __name__ == "__main__":

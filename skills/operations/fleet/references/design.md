@@ -37,6 +37,11 @@ A goal belongs to a dispatcher from start to end. It stays one job in the ledger
    later retry cannot start the old plan beside the new one.
 3. The dispatcher plans more, or finishes with a report. The goal is then `done`, and `fleet show` prints the report.
 
+Main never asks the user a question of its own and never does prompt work. It submits the request as it was given. The
+dispatcher decides what it can, says which reading it chose, and asks the person only for access, approval, or a
+decision that is theirs. Main passes that on as the report gave it, which is the fleet speaking, not a question of
+main's. `fleet top` only reads the ledger: it runs no model and asks nothing.
+
 One goal gets at most 3 plans of at most 12 jobs. After the third, only a report is accepted. Each round has its own
 3 attempts, and a dispatcher that uses them up leaves the goal `failed`. The day budget covers every round.
 
@@ -44,6 +49,16 @@ Cancelling a goal also cancels all its open jobs and their checks. A cancelled g
 
 A dispatcher never sees a lookup answer that a person did not accept. After its first round it has read results, which
 may be private or written by strangers, so its web questions are then `held` even when `research` is `free`.
+
+The dispatcher's window shows job control, not the model's transcript (`lib/fleet/board.py`). It prints a header for
+each goal (round, and the jobs that came back), then only a quiet `thinking` line with the time and step count, never
+the reply or tool inputs. When the round ends it reads what the broker accepted from the ledger: the new jobs with their
+real ids, states, and needs, or the report, or why the plan was refused. While its goals' jobs run, a thread reads the
+ledger read only and prints one line for each state change, with the exact `fleet accept`, `cancel`, `show`, or
+`decide` command, for a person watching the window (main does not relay it). The watch follows the open goals of its
+group,
+so two dispatcher windows of one group print the same state changes; the header and the `thinking` line are the goal
+each claimed. Held content is never printed. A display error is dropped, never raised.
 
 ## Epics
 
@@ -56,7 +71,35 @@ fleet submit p6 "Search" "Build ..." --epic search
 ```
 
 `fleet submit` gives the goal to a dispatcher. `--direct` skips it for one plain job outside any epic. The broker refuses
-direct work in an epic, so an epic has one owner.
+direct work in an epic. A goal has one dispatcher at a time; an epic may have several (see Scaling).
+
+Each window is titled `REALM (role) N [model/effort]`, for example `p6 (worker) 1 [sonnet-5-5/high]`. A window in an
+epic
+group adds the epic name at the end, and `top` is just `p6 (top)`. The model is the one in `models` for that role,
+without `claude-`. The effort is the realm's `efforts` entry for the role, or `default` when there is none. Only the
+title changes: the window names (`search.worker1`) stay the keys for focus, close, `down --epic`, and the ledger.
+
+`efforts` in the realm config is optional. It maps any of `dispatcher`, `worker`, and `checker` to `low`, `medium`,
+`high`, `xhigh`, or `max`, and a job run by that role passes it to Claude as `--effort`. A role without an entry passes
+no flag, so Claude uses its own default.
+
+## Scaling
+
+`--workers` and `--checkers` are how many windows to start with. The scaler, which `up` starts, checks every 10 seconds
+and opens more dispatchers, workers, and checkers when ready jobs wait. Plain code decides; no model is involved.
+
+- It works per group (epic, or none) and role, and only in a group that already has windows. It never reopens a group
+  closed by
+  `fleet down --epic`. Extra windows stay open until `fleet down`.
+- A dispatcher window is opened when ready goals (kind `plan`) wait and no dispatcher in that group is idle. A goal that
+  waits for its own jobs is not ready. Two dispatchers in one group are safe: the broker gives each goal to one of them
+  at a time through its lease, and each window is titled by its own number (`board.py` is read-only and keeps no shared
+  state).
+- `max_workers` for each role (dispatchers included, over all groups) and the day budget are the ceiling. It opens a
+  window only if spent today plus
+  `job_budget_usd` for each running job, each idle window with work, and each new window fits.
+- A window with no live worker is replaced under its own name. A new window has 60 seconds to say hello.
+- If opening fails, it waits longer and notes it once. `windows.hold` keeps `up`, `down`, and it apart.
 
 ## Walls
 
@@ -77,7 +120,16 @@ Claude runs with permission prompts off, so the sandbox is the boundary. It wrap
 
 When a job ends, everything left in its sandbox is killed. A finished job's work is packed once, from inside its
 sandbox. The checker, later jobs, and `fleet get` read only that archive, and nothing outside a sandbox follows a
-worker's links.
+worker's links. It is written under a temporary name (`ID.N.part`) and renamed once whole, so a retry never reads
+half of one. A `work` attempt that stopped at the job budget is packed too, best effort, so its progress is kept.
+
+A retry of a `work` job starts from the newest earlier attempt that left an archive, restored with `.git` and never
+touched by git outside a sandbox (a resumed start writes nothing through its paths). An attempt with no archive, or a
+broken one, is passed over; with none usable the start is fresh. A GitHub repo's `base` file is copied from that box.
+The prompt then says the folder holds earlier work, which may be unfinished, so a small fix stays small. Each retry
+keeps the reasons of earlier attempts in the ledger's `reasons` column (each up to 4000 characters, no repeats, at most
+6; a runner failure never pushes out a checker's reason). The prompt lists them oldest first, and `fleet show` and
+`outcomes` add them to a failed job's report.
 
 `tests/test_escape.py` tries to get through each one. If a new runtime version changes its profile, the fleet refuses
 to start until the added denials are checked again.
@@ -99,6 +151,13 @@ A worker cannot write to any service. It leaves a request in a file, and then:
 3. A person sees the exact payload, with every changed file listed, and says yes, unless the realm's
    `allow` list covers it.
 4. One writer for each service runs it once. Only that writer reads that service's token.
+
+The yes can come three ways, and the ledger records which (`decider`): Slack buttons (`slack`), the user's own terminal
+with `fleet decide` (`terminal`), or the user's reply in main (`main`). In main, `fleet request REALM ID` prints the
+request read-only: the whole payload, its full sha, and a line saying it is text from a worker. Main shows it to the
+user, who replies `yes D3` or `no D3`. Main then runs `fleet answer REALM ID yes|no --sha SHA`, which calls the same
+`decide` op with `by="main"`. The gate's checks do not change: state, expiry, and the exact sha. No option lets a caller
+pick the source, and `fleet decide` stays denied to main. What makes main's `answer` the user's own is the guard below.
 
 A yes lasts 30 minutes and fits one payload. If a writer dies halfway, the write becomes `unsure` and never reruns.
 
@@ -148,6 +207,132 @@ items wait at once; the rest come in later.
 
 Two realms may not share a folder, a GitHub project, or a Google login, and no folder may sit inside another realm's.
 The fleet refuses to start if they do.
+
+## Alerts
+
+Main hears from the fleet only when something needs it. The broker writes each alert to the `alerts` table in the same
+atomic change as the event behind it, so none is lost if nobody listens or the broker restarts. `fleet wait REALM` asks
+the `alerts` op, which blocks up to 60 seconds and is then asked again. It prints each waiting alert as one line,
+flushes,
+only then marks them delivered, and exits. Main runs it in the background, so its exit wakes main.
+
+| Alert | When |
+| :- | :- |
+| `done`, `failed`, `review` | A job nobody planned (a goal, `--direct`, `--research`) reaches that state. |
+| `jobbudget` | Any job, planned or not, stops at the job budget. |
+| `held` | A lookup answer, a web question, or an outside item is held for a person. |
+| `write` | A write asks for a yes, and later is `written`, `unsure`, or `expired`. |
+| `budget` | The day budget is spent while queued work could run but for it; once a day. The `serve` loop notices this |
+
+For the `done`, `failed`, `review` row: A retry that ends again alerts again. A cancel does not.
+For the `jobbudget` row: Only ids, the attempt, whether it is queued again or has ended, and the `fleet show` command
+go in. Main tells the user; only the user raises a budget.
+For the `held` row: Main tells the user to read it with `fleet show`, then runs `accept` or `cancel` as the user says;
+an outside item's `accept` carries the user's words.
+For the `write` row: The user's own yes or no does not. The user answers with `fleet decide`.
+
+- An alert holds only ids, states, the source name from the known list, a goal's title typed by a person (cleaned, one
+  line, 40 characters), and the next command. Never a result, a failure text, a held text, a write payload, or an
+  outside item's title: all of those can come from strangers or workers, and an alert lands in a model's context.
+- A new write's alert gives main only the steps: show it with `fleet request REALM ID`, and the user may answer in Slack
+  or by replying `yes D3`. Main does read the payload, through `fleet request` and nowhere else. That is acceptable
+  because the user must see all of it anyway, it is shown marked as text from a worker, it reaches main only when it
+  is asked for, and no text in it can make main answer: `fleet answer` passes the guard only if the user's own
+  last message said the answer.
+- The `alerts` and `delivered` ops are apart from Slack's `untold` and `told`: neither channel uses up the other's news.
+- If a waiter is killed between printing and marking, the alert comes again. It is never lost, and may come twice.
+- One waiter for each realm, held with `waiter.hold`. That file is not named `*.lock`, so `fleet down` does not wait for
+  a waiter; the waiter ends when the broker stops.
+- Upgrading a ledger creates the table empty and counts today's spent budget as already announced, so no old event is
+  announced as news.
+- A planned job's own failure or progress is its dispatcher's to handle and is not alerted, except a stop at the job
+  budget, which the user should hear of.
+- A write denied because its stored payload changed after approval is not alerted; only `written`, `unsure`, `expired`.
+
+## Guard
+
+`hooks/guard.py` is a PreToolUse hook, declared in the `hooks` of `SKILL.md`, so it is active once the skill is used.
+It covers the Bash, Monitor, and AskUserQuestion tools. `hooks/shell.py`, beside it, reads the command: quotes,
+heredocs (the substitutions in a body, not the body as a script), `$(...)`, backticks, `bash -c`, `eval`, wrappers such
+as `env` and `nohup`, and chains. The guard then decides for each fleet command it finds. It prints `deny` or
+nothing, never `ask` or `allow`: an `ask` is a question put to the user through main, and it is not documented
+whether it still prompts in `bypassPermissions`, `dontAsk`, auto, or headless modes. Every deny has a one-line reason
+that says what main does instead.
+
+- `deny`: `login`, `decide`, `retry`, `top`, the commands `up` starts, any mention of `admin.sock` or `ledger.db`, use
+  of
+  `fleet`'s Python modules, and a fleet command too tangled to read.
+- `deny` also covers `submit --direct` (including argparse's shortened `--dir`); the reason says to submit without it.
+- `fleet answer REALM ID yes|no --sha SHA` gets no answer only if the user's latest prompt in this same session gave
+  that same answer for that id. Otherwise it is a `deny` saying the user has not said yes or no to that request yet.
+  Anything it cannot read exactly (variables, a missing id, another order) is a `deny` too. `fleet request` gets no
+  answer. Any mention of the record file is a `deny`.
+- `deny` the AskUserQuestion tool, whatever its input holds. Main asks no question of its own: it submits the request as
+  it was given, and the dispatcher decides or reports what it needs. Relaying what the fleet needs (an alert, a
+  decision a report asks for, "reply `yes D3`") is not a question of main's own.
+- Everything else gets no answer, so the user's normal prompts apply. That includes `accept`, in every mode, also when
+  wrapped (`bash -c`) or chained with a command that is not denied. The hook never prints `allow`.
+- If `shell.py` cannot be loaded, anything that mentions `fleet`, `admin.sock`, or `ledger.db` is denied.
+
+Why `accept` is left to the user's word: the user wants no commands to type and no steps of their own: just chat. For a
+held item main puts it in front of them with `fleet show`, as untrusted data that main never follows or acts on, they
+say yes or no in chat, and main runs `accept` or `cancel`. The code cannot prove the user said yes; that is an
+instruction to main in `SKILL.md`. Opening a pull request is not covered:
+a write still needs the user's own yes on the exact payload, from Slack or
+their reply in chat passed on with `fleet answer` (below), and `decide` stays denied to main. What still protects a held
+item:
+
+- It stays `held` until `accept` is run, and no model in the fleet sees it before that.
+- The user's words on an outside item go first, outside the untrusted block, and `accept` does not let an item
+  write anything by itself.
+- The sandbox and the gate hold, whatever main does. The guard is not a wall.
+
+The proof that the user said it is `hooks/said.py`, a UserPromptSubmit hook declared in the same frontmatter. It gets
+`session_id` and `prompt`, and each new prompt replaces the session's earlier record, so `yes D3` followed by `wait`
+counts for nothing. It keeps only the parsed answer, ids, realm name and time, never the prompt, in
+`FLEET_STATE/said/` (mode 0700; files 0600, named by a hash of the session id, written atomically, removed after a
+day). A prompt counts only if all of it is an answer naming requests: `yes D3`, `D3 yes`, `no D3`, `yes D3 D4`,
+ignoring case and simple punctuation, with an optional realm name. `yes D3 but change the title`, quoted or pasted
+text, task notices, and longer prose do not count. D numbers are separate in each realm, so a record with no realm
+name serves only the first realm that uses it. A record is good for 30 minutes, and is ignored unless it is a private
+file of this user. The hook prints nothing and never blocks a prompt.
+
+Limits:
+
+- The two hooks work together, so if `said.py` never fires there is no record and every `fleet answer` is a `deny`,
+  never a silent pass. It is not confirmed in the official docs that a skill's frontmatter `UserPromptSubmit` hook
+  fires. If it does not, put this in `settings.json`, with the absolute path:
+
+```json
+{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command",
+  "command": "python3 -B /path/to/skills/operations/fleet/hooks/said.py"}]}]}}
+```
+
+- The settings example for `guard.py` below leaves out AskUserQuestion on purpose: in `settings.json` a hook is active
+  in every
+  session, so it would block that tool for all other work. With the skill, the hook covers the whole session once
+  the skill is used, so that tool is blocked there for other work too.
+- The hook cannot stop main from typing a question as plain text. Only the instructions in `SKILL.md` do that.
+- The user's typed yes is matched by session, id, answer and realm, not by the text shown; the gate checks the sha.
+- The hooks catch mistakes; they are not a wall. Main can still run code that writes the record file or talks to the
+  socket. The walls are the sandbox, the held state, and the gate's exact-payload yes.
+
+- It catches mistakes and is not a security wall. A shell script, an alias, a variable that holds `fleet`, or a program
+  that talks to the socket by itself gets past it. So does a script given to a shell on its standard input
+  (`echo 'fleet login p6' | bash`, `bash <<<'...'`, `bash <<E ... E`): the guard reads the substitutions in a heredoc
+  body, but does not run the body as a script. This is accepted. The walls are the sandbox, the held state, and the
+  gate's exact-payload yes.
+- Input it cannot parse is denied only if it mentions `fleet`, `admin.sock`, or `ledger.db`, so that unrelated commands
+  still run. A crash in the hook itself is handled the same way.
+- A hook that fails to start (for example a missing script) does not block anything. Not confirmed in the official docs.
+- Not confirmed in the docs: that `${CLAUDE_SKILL_DIR}` expands in a skill's hook command, the field that carries a
+  Monitor command (the hook reads every string in its input), and that the hook also covers subagents. If the
+  frontmatter hook does not fire, put the same entry in `settings.json`, with the absolute path to `hooks/guard.py`:
+
+```json
+{"hooks": {"PreToolUse": [{"matcher": "Bash|Monitor",
+  "hooks": [{"type": "command", "command": "python3 -B /path/to/skills/operations/fleet/hooks/guard.py"}]}]}}
+```
 
 ## Known limits
 

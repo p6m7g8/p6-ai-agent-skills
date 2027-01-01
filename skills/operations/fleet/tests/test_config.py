@@ -21,6 +21,14 @@ class ConfigTest(RealmCase):
         self.bad(domains=["*.example.com"])
         self.bad(job_budget_usd=0)
 
+    def test_efforts_are_optional_and_checked(self):
+        self.assertEqual(self.realm.efforts, {})
+        self.assertEqual(config.parse({**RAW, "efforts": {"worker": "high", "checker": "max"}}).efforts,
+                         {"worker": "high", "checker": "max"})
+        for bad in ("high", ["worker"], None, {"boss": "high"}, {"worker": "turbo"}, {"worker": ["high"]},
+                    {"worker": {"a": 1}}, {"worker": None}, {"worker": 5}, {("a",): "low"}):
+            self.bad(efforts=bad)
+
     def test_checker_must_differ_from_worker(self):
         self.bad(models={**RAW["models"], "checker": RAW["models"]["worker"]})
 

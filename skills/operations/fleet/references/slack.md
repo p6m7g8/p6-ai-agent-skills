@@ -29,3 +29,13 @@ Use a workspace that belongs to the realm. Never use one realm's workspace for a
 4. Put your own member id in the realm config as `slack_user`. Only that person can use the DM.
 
 The next `fleet up` connects it.
+
+## What a write request looks like
+
+Each request is a DM with a header such as `D3: draft pull request`, then the title, repo, branch and commit (short and
+full), the body, and the changed files in a fixed-width block, then Yes and No buttons. Every field is shown, and the
+text is always literal: a mention, link or `*bold*` in it is shown as typed, never acted on.
+
+A long request is split over several messages marked `part 2 of 3`. Only the last has the buttons, after everything
+has been shown. If it would need more than 6 messages, or Slack refuses it, there are no buttons: the DM gives a short
+summary, and says that main will show it in chat, where the user answers `yes D3` or `no D3`.
