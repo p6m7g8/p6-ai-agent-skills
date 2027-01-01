@@ -75,6 +75,14 @@ class GateTest(RealmCase):
         self.assertIsNone(self.b.claim_write("github"))
         self.assertEqual(self.writes()[0]["state"], "expired")
 
+    def test_an_expired_yes_does_not_hold_up_the_next_write(self):
+        for write_id in (1, 2):
+            self.work(ASK)
+            self.b.decide(write_id, self.writes()[-1]["sha"], True, "me")
+        self.b.db.execute("UPDATE writes SET expires = ? WHERE id = 1", (time.time() - 1,))
+        self.assertEqual(self.b.claim_write("github")["id"], 2)
+        self.assertEqual(self.writes()[0]["state"], "expired")
+
     def test_dead_writer_is_never_run_again(self):
         self.work(ASK)
         self.b.decide(1, self.writes()[0]["sha"], True, "me")
