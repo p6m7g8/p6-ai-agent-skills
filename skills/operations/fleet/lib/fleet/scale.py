@@ -139,11 +139,14 @@ def track(waiting, names, live, now):
     return {n for n, since in waiting.items() if now - since < GRACE}
 
 
-def back_off(mem, now, say, what, name, exc):
-    mem["until"], mem["wait"] = now + mem["wait"], min(mem["wait"] * 2, LAST_WAIT)
-    if not mem["failed"]:
+def back_off(mem, now, say, what, name, exc, prefix=""):
+    """Wait longer after a failure. Opening and closing each keep their own wait, under `until`, `wait`, and `failed`,
+    and under the same names with `close_` before them."""
+    wait = mem.get(prefix + "wait", FIRST_WAIT)
+    mem[prefix + "until"], mem[prefix + "wait"] = now + wait, min(wait * 2, LAST_WAIT)
+    if not mem.get(prefix + "failed"):
         say(f"scaler could not {what} {name} ({type(exc).__name__}); it will wait before it tries again")
-    mem["failed"] = True
+    mem[prefix + "failed"] = True
 
 
 def step(realm, windows, mem, say, now=None, look=read, retire=None, worked=last_work):
@@ -153,8 +156,6 @@ def step(realm, windows, mem, say, now=None, look=read, retire=None, worked=last
     that does a window close.
     """
     now = now or time.time()
-    if now < mem["until"]:
-        return
     retire = retire or (lambda name: broker.call(realm.socket, "retire", name=name))
     with windows.hold():
         names, marks = windows.all(), windows.extras()
@@ -162,7 +163,8 @@ def step(realm, windows, mem, say, now=None, look=read, retire=None, worked=last
         tracked = {n for n in names if launcher.role_of(n) in ROLES}
         fresh = track(mem["waiting"], tracked, live, now)
         opened, idle = set(), mem.setdefault("idle", {})
-        for name, command, why in decide(realm, names, live, busy, fresh, ready, running, spent):
+        opens = [] if now < mem["until"] else decide(realm, names, live, busy, fresh, ready, running, spent)
+        for name, command, why in opens:
             try:  # a new name is an extra; a dead window replaced under its name keeps what it was
                 windows.open(name, command, extra=name in marks or name not in names)
             except (OSError, subprocess.TimeoutExpired) as exc:
@@ -174,17 +176,17 @@ def step(realm, windows, mem, say, now=None, look=read, retire=None, worked=last
         closes = shut(*args, note_idle(idle, tracked, busy, {}, now), now)
         if closes:  # the ledger is asked about recent work only when a window is about to close
             closes = shut(*args, note_idle(idle, tracked, busy, worked(realm, now - IDLE_AFTER), now), now)
-        for name, why in closes:
+        for name, why in [] if now < mem.get("close_until", 0) else closes:
             try:
                 retire(name)
-            except broker.Refused:  # a job, or a broker that does not know the op: leave it, and look again later
+            except (broker.Refused, OSError):  # a job, an older broker, or no answer: leave it, ask again later
                 idle.pop(name, None)
                 continue
             try:
                 windows.close(name)
             except subprocess.TimeoutExpired as exc:  # still listed, so a later round closes it or replaces it
-                return back_off(mem, now, say, "close", name, exc)
-            mem["failed"], mem["wait"] = False, FIRST_WAIT
+                return back_off(mem, now, say, "close", name, exc, "close_")
+            mem["close_failed"], mem["close_wait"] = False, FIRST_WAIT
             say(f"scaler closed {name}: {why}")
 
 

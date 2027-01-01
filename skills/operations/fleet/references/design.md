@@ -106,7 +106,8 @@ and opens more dispatchers, workers, and checkers when ready jobs wait. Plain co
   window only if spent today plus
   `job_budget_usd` for each running job, each idle window with work, and each new window fits.
 - A window with no live worker is replaced under its own name. A new window has 60 seconds to say hello.
-- If opening fails, it waits longer and notes it once. `windows.hold` keeps `up`, `down`, and it apart.
+- If opening fails, it waits longer before it opens again, and notes it once. `windows.hold` keeps `up`, `down`, and
+  it apart.
 
 ### Closing
 
@@ -123,9 +124,10 @@ and opens more dispatchers, workers, and checkers when ready jobs wait. Plain co
 - It first asks the broker to `retire` the worker. The broker refuses if that worker has a running job. Otherwise it
   gives that name no more jobs, even to a claim that is already waiting, until the next `hello` for the name. The
   window closes only after that. A retired worker ends cleanly. If the broker refuses, or is an older one that does not
-  know `retire`, the window stays open and the scaler asks again after another idle time. It notes each close once:
-  `scaler closed worker2: idle for 10 minutes`.
-- If osascript times out, the window stays listed. The scaler waits as it does for a failed open and notes it once.
+  know `retire`, or does not answer, the window stays open and the scaler asks again after another idle time. It
+  notes each close once: `scaler closed worker2: idle for 10 minutes`.
+- If osascript times out, the window stays listed. Closing waits as opening does after a failure, doubling from 60 to
+  900 seconds, and notes it once. Opening is not delayed by it, and a failed open does not delay closing.
   An osascript error is taken as the window being gone already.
 
 ## Walls

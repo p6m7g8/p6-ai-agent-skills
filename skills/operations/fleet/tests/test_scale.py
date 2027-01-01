@@ -461,6 +461,74 @@ class CloseTest(RealmCase):
         self.assertNotIn("worker2", self.windows.all())
         self.assertEqual(self.said[-1], "scaler closed worker2: idle for 10 minutes")
 
+    def test_a_failed_close_does_not_stop_opening_and_closing_waits_for_its_own_time(self):
+        self.boom = subprocess.TimeoutExpired("osascript", 30)
+        self.step(1000)
+        self.step(1000 + scale.IDLE_AFTER)  # the close times out
+        self.assertEqual(self.retired, ["worker2"])
+        later = 1000 + scale.IDLE_AFTER + 10
+        self.seen = ({("", "worker"): [7]}, {"worker1", "worker2"}, self.seen[2], 2, 0.0)
+        self.step(later)  # both workers have jobs and a third job is ready
+        self.assertIn("worker3", self.windows.all())
+        self.assertIn("scaler opened worker3: 1 ready worker jobs, 0 idle", self.said)
+        self.assertEqual(self.mem["failed"], False)
+        self.assertEqual(self.mem["wait"], scale.FIRST_WAIT)
+
+    def test_closing_is_not_tried_again_until_its_own_wait_ends_and_then_it_is(self):
+        self.boom = subprocess.TimeoutExpired("osascript", 30)
+        self.step(1000)
+        self.step(1000 + scale.IDLE_AFTER)
+        self.assertEqual(self.retired, ["worker2"])
+        self.step(1000 + scale.IDLE_AFTER + scale.FIRST_WAIT - 1)
+        self.assertEqual(self.retired, ["worker2"])  # still waiting
+        self.step(1000 + scale.IDLE_AFTER + scale.FIRST_WAIT)
+        self.assertEqual(self.retired, ["worker2", "worker2"])
+        self.boom = None
+        self.step(1000 + scale.IDLE_AFTER + 3 * scale.FIRST_WAIT)  # the wait doubled to 120 seconds
+        self.assertEqual(len(self.retired), 3)
+        self.assertNotIn("worker2", self.windows.all())
+
+    def test_repeated_close_failures_give_one_note(self):
+        self.boom = subprocess.TimeoutExpired("osascript", 30)
+        self.step(1000)
+        now, waits = 1000 + scale.IDLE_AFTER, []
+        for _ in range(5):
+            self.step(now)
+            waits.append(self.mem["close_until"] - now)
+            now = self.mem["close_until"]
+        self.assertEqual(waits, [60, 120, 240, 480, 900])
+        self.assertEqual(len(self.said), 1)
+        self.assertEqual((self.mem["until"], self.mem["wait"], self.mem["failed"]), (0, scale.FIRST_WAIT, False))
+
+    def test_a_successful_close_leaves_the_open_back_off_alone(self):
+        self.mem.update(until=5000, wait=240, failed=True)
+        self.step(1000)
+        self.step(1000 + scale.IDLE_AFTER)
+        self.assertNotIn("worker2", self.windows.all())
+        self.assertEqual((self.mem["until"], self.mem["wait"], self.mem["failed"]), (5000, 240, True))
+
+    def test_a_retire_that_gets_no_answer_leaves_the_window_open_and_asks_again_after_another_idle_time(self):
+        asked = []
+
+        def retire(name):
+            asked.append(name)
+            raise TimeoutError("timed out")
+
+        def step(now):
+            scale.step(self.realm, self.windows, self.mem, self.said.append, now, look=self.look, retire=retire,
+                       worked=self.ledger)
+
+        step(1000)
+        step(1000 + scale.IDLE_AFTER)  # does not escape
+        self.assertEqual((asked, self.said, self.closed()), (["worker2"], [], []))
+        self.assertIn("worker2", self.windows.all())
+        self.assertEqual(self.windows.extras(), {"worker2"})
+        step(1000 + scale.IDLE_AFTER + 10)
+        step(1000 + 2 * scale.IDLE_AFTER + 9)
+        self.assertEqual(asked, ["worker2"])
+        step(1000 + 2 * scale.IDLE_AFTER + 10)
+        self.assertEqual(asked, ["worker2", "worker2"])
+
     def test_a_window_that_is_already_gone_is_dropped_without_a_crash(self):
         self.boom = OSError("no such window")  # it ended by itself after it was retired
         self.step(1000)
