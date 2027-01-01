@@ -23,6 +23,28 @@ class BrokerTest(RealmCase):
     def state(self, job_id):
         return self.b.job(job_id)["state"]
 
+    def test_reads_stay_right_while_other_threads_write(self):
+        """Every window talks to the broker at once, and all of them share one database connection."""
+        one, wrong, stop = self.b.submit("t", "p"), [], threading.Event()
+
+        def read():
+            while not stop.is_set():
+                try:
+                    if self.b.job(one)["id"] != one:
+                        wrong.append("another job")
+                except Exception as exc:  # anything at all is the bug
+                    wrong.append(repr(exc))
+
+        readers = [threading.Thread(target=read) for _ in range(6)]
+        for thread in readers:
+            thread.start()
+        for n in range(400):
+            self.b.submit(f"t{n}", "p")
+        stop.set()
+        for thread in readers:
+            thread.join()
+        self.assertEqual(wrong[:3], [])
+
     def test_work_is_done_only_after_a_check_passes(self):
         one = self.b.submit("t", "p")
         self.run_one("worker")

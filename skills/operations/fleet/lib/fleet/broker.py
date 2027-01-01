@@ -61,7 +61,8 @@ class Broker:
         self.db.execute("INSERT INTO events VALUES (?, ?, ?)", (time.time(), job, text[:300]))
 
     def job(self, job_id):
-        row = self.db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        with self.lock:  # threads share one connection, and a read beside a write can come back empty
+            row = self.db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if row is None:
             raise Refused(f"no job {job_id}")
         return dict(row)
