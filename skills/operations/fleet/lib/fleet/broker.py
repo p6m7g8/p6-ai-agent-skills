@@ -12,13 +12,14 @@ import time
 
 from . import intake, ledger
 from .gate import Gate, Refused, check_requests
+from .ledger import ENDED
 
 KINDS = {"plan": "dispatcher", "work": "worker", "check": "checker", "research": "worker",
          "lookup": "reader"}
 LOST_AFTER = 120
-ENDED = ("done", "failed", "cancelled", "review")
 MAX_ATTEMPTS = 3
 MAX_PLAN = 12
+MAX_ROUNDS = 3  # plans for one goal; after the last one its dispatcher can only report
 MAX_HELD = 20
 MAX_LINE = 1_000_000
 EPIC = re.compile(r"^[a-z][a-z0-9-]{1,19}$")
@@ -176,12 +177,34 @@ class Broker(Gate):
                         " attempt = attempt + 1 WHERE id = ?",
                         (worker, lease, self.realm.models.get(role, ""), now, now, job["id"]))
                     self.log(job["id"], f"started by {worker}")
+                    if job["kind"] == "plan":
+                        self._drop_stuck(job["id"])
                     return self.job(job["id"])
             with self.ready:
                 left = deadline - time.monotonic()
                 if left <= 0:
                     return None
                 self.ready.wait(min(left, 5))
+
+    def _drop_stuck(self, goal_id):
+        """Its dispatcher now decides what follows a failure, so a later retry must not wake the old plan too."""
+        rows = self.db.execute("SELECT id FROM jobs WHERE parent = ? AND state = 'queued'", (goal_id,)).fetchall()
+        for row in rows:
+            self._set(row["id"], "cancelled", f"cancelled: a job it needs did not finish, and #{goal_id} moves on")
+
+    def outcomes(self, job_id):
+        """What became of each job a goal planned. An answer a person did not accept is never passed on."""
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM jobs WHERE parent = ? ORDER BY id", (job_id,)).fetchall()
+            writes = self.db.execute("SELECT job, action, state FROM writes ORDER BY id").fetchall()
+        found = []
+        for row in rows:
+            text = row["result"] if row["state"] in ("done", "failed", "review") else ""
+            if row["state"] == "failed" and not text.startswith(row["feedback"]):
+                text += f"\n\nWhat was wrong: {row['feedback']}"
+            asked = [f"{w['action']} {w['state']}" for w in writes if w["job"] == row["id"]]
+            found.append({**{key: row[key] for key in ("id", "kind", "title", "state")}, "text": text, "writes": asked})
+        return found
 
     @contextlib.contextmanager
     def change_if_any(self, role, epic):
@@ -244,14 +267,14 @@ class Broker(Gate):
 
     def _retry(self, job, why):
         """Run again, unless it may have written something or has used its attempts."""
+        self.db.execute("UPDATE jobs SET feedback = ? WHERE id = ?", (why[:4000], job["id"]))
         if job["wrote"]:
             self._set(job["id"], "review", "stopped after asking for a write; a person must look")
-        elif job["attempt"] % MAX_ATTEMPTS == 0:
+        elif (job["attempt"] - job["base"]) % MAX_ATTEMPTS == 0:
             self._set(job["id"], "failed", f"failed after {job['attempt']} attempts: {why}")
             if job["kind"] == "check":
                 self._set(job["parent"], "review", "the check never finished; a person must look")
         else:
-            self.db.execute("UPDATE jobs SET feedback = ? WHERE id = ?", (why[:4000], job["id"]))
             self._set(job["id"], "queued", f"queued again: {why}")
 
     def _verdict(self, job, result):
@@ -273,15 +296,29 @@ class Broker(Gate):
             self._retry(parent, "checker said: " + str(verdict.get("reason", "no reason given")))
 
     def _plan(self, job, result):
+        """A dispatcher ends each round with more jobs, which bring the goal back to it, or with its final report."""
         try:
-            steps = last_json(result).get("jobs")
+            reply = last_json(result)
+            steps, report = reply.get("jobs"), reply.get("report")
+            if report and not steps:
+                if not isinstance(report, str) or not report.strip():
+                    raise Refused("a report must be text")
+                self.db.execute("UPDATE jobs SET result = ? WHERE id = ?", (report.strip(), job["id"]))
+                self._set(job["id"], "done", "finished with a report")
+                return
+            if report:
+                raise Refused("give more jobs or a final report, not both")
+            if job["round"] >= MAX_ROUNDS:
+                raise Refused(f"this goal has used its {MAX_ROUNDS} plans; finish with a report")
+            finished = {f"#{j['id']}": j["id"] for j in self.outcomes(job["id"]) if j["state"] == "done"}
             if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_PLAN:
                 raise Refused(f"a plan needs 1 to {MAX_PLAN} jobs")
             for at, step in enumerate(steps):
                 if not isinstance(step, dict) or not step.get("title") or not step.get("prompt"):
                     raise Refused(f"job {at} needs a title and a prompt")
-                if not all(isinstance(n, int) and 0 <= n < at for n in step.get("needs", [])):
-                    raise Refused(f"job {at} may only need earlier jobs")
+                if not all(n in finished if isinstance(n, str) else isinstance(n, int) and 0 <= n < at
+                           for n in step.get("needs", [])):
+                    raise Refused(f"job {at} may only need earlier jobs, or done jobs of this goal as \"#ID\"")
                 if step.get("kind", "work") not in ("work", "research", "lookup"):
                     raise Refused(f"job {at} must be work, research, or lookup")
                 if step.get("kind") == "lookup":
@@ -293,16 +330,19 @@ class Broker(Gate):
             return
         ids = []
         for step in steps:
-            needs, kind = json.dumps([ids[n] for n in step.get("needs", [])]), step.get("kind", "work")
-            prompt = str(step["prompt"])
+            needs = json.dumps([finished.get(n) or ids[n] for n in step.get("needs", [])])
+            prompt, kind = str(step["prompt"]), step.get("kind", "work")
             if kind == "lookup":
                 prompt = json.dumps({"source": step["source"], "words": prompt})
             epic = "" if kind == "lookup" else job["epic"]  # one reader serves every epic
             ids.append(self._add(kind, str(step["title"]), prompt, parent=job["id"], epic=epic,
                                  repo=job["repo"] if kind == "work" else "", needs=needs, checked=int(kind == "work")))
-            if kind == "research" and self.realm.research == "ask":
+            # By a later round the dispatcher has read private results and strangers' words, so even `free` asks.
+            if kind == "research" and (self.realm.research == "ask" or job["round"]):
                 self._set(ids[-1], "held", "a model wrote this web question; a person must accept it")
-        self._set(job["id"], "done", f"planned {len(ids)} jobs")
+        self.db.execute("UPDATE jobs SET round = round + 1, base = attempt, result = '', feedback = '' WHERE id = ?",
+                        (job["id"],))
+        self._set(job["id"], "queued", f"planned {len(ids)} jobs; comes back when they end")
 
     def reap(self, now=None):
         """Take back jobs whose runner went silent."""
@@ -338,11 +378,20 @@ class Broker(Gate):
             job = self.job(job_id)
             if job["state"] in ("done", "failed", "cancelled"):
                 raise Refused(f"job {job_id} already ended")
-            if job["state"] == "running":
-                self._charge_unknown(job)
-            self.db.execute("UPDATE jobs SET lease = '' WHERE id = ?", (job_id,))
-            self._set(job_id, "cancelled", "cancelled")
+            self._stop(job, "cancelled")
             self._cancel_dependents(job_id)
+            if job["kind"] == "plan":  # its jobs, and their checks, have nobody left to report to
+                mine = "SELECT id FROM jobs WHERE parent = ?"
+                for row in self.db.execute(f"SELECT * FROM jobs WHERE parent = ? OR parent IN ({mine})",
+                                           (job_id, job_id)).fetchall():
+                    if row["state"] not in ENDED:
+                        self._stop(row, f"cancelled with #{job_id}, its goal")
+
+    def _stop(self, job, note):
+        if job["state"] == "running":
+            self._charge_unknown(job)
+        self.db.execute("UPDATE jobs SET lease = '' WHERE id = ?", (job["id"],))
+        self._set(job["id"], "cancelled", note)
 
     def _cancel_dependents(self, job_id):
         """A cancelled job cannot be retried, so what needs it could only wait forever."""
@@ -367,7 +416,7 @@ class Broker(Gate):
 
 ADMIN_OPS = {"submit", "claim", "beat", "finish", "cancel", "retry", "offer",
              "accept", "note", "hello", "goodbye", "job", "write", "decide",
-             "claim_write", "finish_write", "untold", "told", "quit"}
+             "claim_write", "finish_write", "outcomes", "untold", "told", "quit"}
 
 
 class Handler(socketserver.StreamRequestHandler):
