@@ -3,7 +3,9 @@
 A worker's history can hold things its final files do not, and a local repo can hold commits nobody published. So
 only the final files are kept: what the checker tests and the person approves is all that can be pushed.
 """
+import os
 import shutil
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
@@ -44,11 +46,11 @@ def committed(realm, box: Path, base: str) -> bytes:
             (look / part).mkdir(parents=True, mode=0o700)
         handover.restore(handover.archive_of(box), "work", look / "work")
         proc = sandbox.popen(realm, look, ["git", "bundle", "create", "-q", "-", "HEAD", f"^{base}"],
-                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
         try:
             out, _ = proc.communicate(timeout=300)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            os.killpg(proc.pid, signal.SIGKILL)  # git has a helper process that holds the pipe open
             proc.communicate()
             raise HandoverError("reading the commits took too long") from None
         if proc.returncode or not out:

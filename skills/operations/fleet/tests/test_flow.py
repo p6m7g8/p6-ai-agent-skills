@@ -26,7 +26,7 @@ class FlowTest(RealmCase):
         for args in (["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
                                     "commit", "-qm", "a"]):
             subprocess.run(["git", "-C", str(repo), *args], check=True)
-        self.realm = config.parse({**RAW, "name": "alpha", "repos": {"demo": str(repo)}})
+        self.realm = config.parse({**RAW, "name": "alpha", "repos": {"demo": str(repo)}, "github": {}})
         self.b = broker.Broker(self.realm)
         self.addCleanup(self.b.db.close)
         self.seen = []

@@ -47,7 +47,7 @@ def prepare(realm, job_id: int, attempt: int) -> Path:
     box = realm.state / "jobs" / f"{job_id}.{attempt}"
     if box.exists():
         shutil.rmtree(box)
-    for part in ("work", "home", "tmp"):
+    for part in ("work", "home", "tmp", "requests"):
         (box / part).mkdir(parents=True, mode=0o700)
     return box
 

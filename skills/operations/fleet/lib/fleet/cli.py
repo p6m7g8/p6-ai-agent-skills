@@ -1,13 +1,15 @@
 """The `fleet` command."""
 import argparse
+import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from . import broker, config, handover, launcher, runner, sandbox, top
+from . import broker, config, gate, handover, launcher, runner, sandbox, top
 
 BIN = Path(__file__).resolve().parents[2] / "bin/fleet"
 
@@ -69,9 +71,11 @@ def down(realm, args):
     windows = launcher.Windows(realm)
     for name in list(windows.all()):
         windows.close(name)
-    pid = realm.state / "broker.pid"
-    if running(realm) and pid.exists():
-        os.kill(int(pid.read_text()), 15)
+    if running(realm):
+        try:
+            os.kill(int((realm.state / "broker.lock").read_text()), signal.SIGTERM)
+        except ProcessLookupError:
+            pass  # it stopped by itself just now
     print(f"{realm.name} is down. Queued jobs are kept.")
 
 
@@ -96,14 +100,21 @@ def get(realm, args):
     print(f"copied the files of #{job['id']} to {args.folder}")
 
 
+def decide(realm, args):
+    row = broker.call(realm.socket, "write", write_id=args.id)
+    print(f"D{row['id']} {row['action']}  {row['state']}  job #{row['job']}")
+    print("\n" + gate.shown(row["payload"]))
+    if row["state"] != "asked" or not sys.stdin.isatty():
+        return
+    answer = input("\nDo exactly this? Type yes or no: ").strip().lower()
+    if answer in ("yes", "no"):
+        print(broker.call(realm.socket, "decide", write_id=args.id, sha=row["sha"], yes=answer == "yes",
+                          by="terminal"))
+
+
 def status(realm, args):
     for _, line in top.render(realm, top.snapshot(realm), 120, everything=True)[0][:-1]:
         print(line.rstrip())
-
-
-def serve(realm, args):
-    (realm.state / "broker.pid").write_text(str(os.getpid()))
-    broker.serve(realm)
 
 
 def main(argv=None):
@@ -131,9 +142,10 @@ def main(argv=None):
     copy.add_argument("folder")
     add("cancel", lambda r, a: broker.call(r.socket, "cancel", job_id=a.id), "cancel a job").add_argument(
         "id", type=int)
+    add("decide", decide, "see one write in full, then say yes or no").add_argument("id", type=int)
     add("status", status, "print the fleet once")
     add("top", lambda r, a: top.run(r, launcher.Windows(r)), "watch the fleet")
-    add("broker", serve, "run the broker (started by up)")
+    add("broker", lambda r, a: broker.serve(r), "run the broker (started by up)")
     work = add("worker", lambda r, a: runner.loop(r, a.name, a.role), "run one worker (started by up)")
     work.add_argument("name")
     work.add_argument("role", choices=config.ROLES)
@@ -142,5 +154,5 @@ def main(argv=None):
         args.run(config.load(args.realm), args)
     except (config.ConfigError, handover.HandoverError, sandbox.SandboxError, broker.Refused) as exc:
         raise SystemExit(f"fleet: {exc}") from None
-    except (FileNotFoundError, ConnectionRefusedError) as exc:
+    except (FileNotFoundError, ConnectionError) as exc:
         raise SystemExit(f"fleet: is it up? ({exc})") from None

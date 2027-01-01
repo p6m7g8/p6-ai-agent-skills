@@ -10,16 +10,13 @@ import threading
 import time
 
 from . import ledger
+from .gate import Gate, Refused, check_requests
 
 KINDS = {"plan": "dispatcher", "work": "worker", "check": "checker"}
 LOST_AFTER = 120
 MAX_ATTEMPTS = 3
 MAX_PLAN = 12
 MAX_LINE = 1_000_000
-
-
-class Refused(Exception):
-    """The request is not allowed or no longer applies."""
 
 
 def last_json(text: str) -> dict:
@@ -37,7 +34,7 @@ def last_json(text: str) -> dict:
     return found
 
 
-class Broker:
+class Broker(Gate):
     def __init__(self, realm):
         self.realm = realm
         self.db = ledger.connect(realm.db)
@@ -147,11 +144,19 @@ class Broker:
             self._held(job_id, lease)
             self.db.execute("UPDATE jobs SET beat = ? WHERE id = ?", (time.time(), job_id))
 
-    def finish(self, job_id, lease, ok, result="", cost=0.0, session=""):
+    def finish(self, job_id, lease, ok, result="", cost=0.0, session="", writes=()):
         with self.change():
             job, now = self._held(job_id, lease), time.time()
-            self.db.execute("UPDATE jobs SET lease = '', finished = ?, result = ?, cost = cost + ?, session = ?"
-                            " WHERE id = ?", (now, result, float(cost), session, job_id))
+            if ok and writes:
+                try:
+                    if job["kind"] != "work" or not job["checked"]:
+                        raise Refused("only checked work may ask for writes")
+                    check_requests(self.realm, job, writes)
+                except Refused as exc:
+                    ok, result = False, f"bad write request: {exc}"
+            self.db.execute("UPDATE jobs SET lease = '', finished = ?, result = ?, cost = cost + ?, session = ?,"
+                            " writes = ? WHERE id = ?",
+                            (now, result, float(cost), session, json.dumps(list(writes)), job_id))
             self.db.execute("INSERT INTO spend VALUES (?, ?, ?)", (now, job_id, float(cost)))
             if not ok:
                 self._retry(job, result)
@@ -197,6 +202,7 @@ class Broker:
             return
         if verdict["verdict"] == "pass":
             self._set(parent["id"], "done", "passed its check")
+            self._ask_writes(parent)
         else:
             self._retry(parent, "checker said: " + str(verdict.get("reason", "no reason given")))
 
@@ -247,7 +253,8 @@ class Broker:
             self.db.execute("DELETE FROM workers WHERE name = ?", (name,))
 
 
-ADMIN_OPS = {"submit", "claim", "beat", "finish", "cancel", "hello", "goodbye", "job"}
+ADMIN_OPS = {"submit", "claim", "beat", "finish", "cancel", "hello", "goodbye", "job", "write", "decide",
+             "claim_write", "finish_write", "untold", "told"}
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -285,7 +292,10 @@ def call(path, op, **args):
         sock.connect(str(path))
         sock.sendall(json.dumps({"op": op, **args}).encode() + b"\n")
         with sock.makefile() as reader:
-            reply = json.loads(reader.readline())
+            line = reader.readline()
+    if not line:
+        raise ConnectionResetError("the broker stopped before it answered")
+    reply = json.loads(line)
     if not reply["ok"]:
         raise Refused(reply["error"])
     return reply["value"]
@@ -293,13 +303,16 @@ def call(path, op, **args):
 
 def serve(realm):
     broker = Broker(realm)
-    hold = open(realm.state / "broker.lock", "w", encoding="utf-8")
+    hold = open(realm.state / "broker.lock", "a", encoding="utf-8")
     try:
         fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise Refused(f"a broker for {realm.name} is already running") from None
+    hold.truncate(0)  # only the broker that holds the lock says which process it is; fleet down reads this
+    print(os.getpid(), file=hold, flush=True)
     with Server(realm.socket, broker) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         while True:
             broker.reap()
+            broker.expire()
             time.sleep(10)

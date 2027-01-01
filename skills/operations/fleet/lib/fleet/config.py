@@ -7,8 +7,11 @@ from pathlib import Path
 
 NAME = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 MODEL = re.compile(r"^claude-[a-z0-9-]{3,40}$")
+SLUG = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
+CAN_ALLOW = {"github.draft_pr"}
 ROLES = ("dispatcher", "worker", "checker")
-KEYS = {"name", "color", "max_workers", "models", "job_budget_usd", "day_budget_usd", "repos", "domains"}
+KEYS = {"name", "color", "max_workers", "models", "job_budget_usd", "day_budget_usd", "repos", "domains",
+        "github", "allow", "slack_user"}
 
 
 class ConfigError(ValueError):
@@ -25,6 +28,9 @@ class Realm:
     day_budget_usd: float = 20.0
     repos: dict = field(default_factory=dict)
     domains: tuple = ()
+    github: dict = field(default_factory=dict)
+    allow: tuple = ()
+    slack_user: str = ""
 
     @property
     def state(self) -> Path:
@@ -75,7 +81,15 @@ def parse(raw: dict) -> Realm:
     if any("*" in d or "/" in d for d in domains):
         raise ConfigError("domains must be exact host names")
     repos = {k: str(Path(v).expanduser()) for k, v in raw.get("repos", {}).items()}
-    return Realm(name, color, dict(models), workers, float(budgets[0]), float(budgets[1]), repos, domains)
+    github, allow, user = raw.get("github", {}), tuple(raw.get("allow", ())), raw.get("slack_user", "")
+    if not set(github) <= set(repos) or not all(SLUG.match(s) for s in github.values()):
+        raise ConfigError("github must map repo names to owner/name")
+    if not set(allow) <= CAN_ALLOW:
+        raise ConfigError(f"only these writes can skip approval: {sorted(CAN_ALLOW)}")
+    if user and not re.match(r"^[UW][A-Z0-9]{6,}$", user):
+        raise ConfigError("slack_user must be a Slack member id")
+    return Realm(name, color, dict(models), workers, float(budgets[0]), float(budgets[1]), repos, domains,
+                 dict(github), allow, user)
 
 
 def load(name: str) -> Realm:
