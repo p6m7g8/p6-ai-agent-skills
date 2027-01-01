@@ -37,7 +37,7 @@ class FlowTest(RealmCase):
     def step(self, role, reply, ok=True):
         def fake(realm, job, box, ask, token):
             files = {p.name for p in (box / "work").iterdir()}
-            self.seen.append((runner.prompt_for(job, ask), files))
+            self.seen.append((runner.prompt_for(realm, job, ask), files))
             (box / "work/out.txt").write_text(f"made by {job['id']}")
             return ok, reply, 0.5, "sess"
         return runner.step(self.realm, f"{role}1", role, self.ask, "", wait=0, run=fake, save=pack)

@@ -22,7 +22,7 @@ class InboxTest(RealmCase):
 
     def bring(self, *events):
         readers = {"gcal": lambda realm, now: inbox.gcal(realm, now, read=lambda *a: {"items": list(events)})}
-        return inbox.step(self.realm, self.ask, NOW, readers)
+        return inbox.step(self.realm, self.ask, NOW, readers)[0]
 
     def test_an_item_waits_for_a_person_and_comes_in_once(self):
         self.assertEqual(self.bring(EVENT), 1)
@@ -51,8 +51,17 @@ class InboxTest(RealmCase):
     def test_a_failed_read_is_shown_and_does_not_stop_the_rest(self):
         def broken(realm, now):
             raise OSError("login expired")
-        self.assertEqual(inbox.step(self.realm, self.ask, NOW, {"gcal": broken}), 0)
+        self.assertEqual(inbox.step(self.realm, self.ask, NOW, {"gcal": broken})[0], 0)
         self.assertIn("login expired", self.b.db.execute("SELECT text FROM events").fetchone()[0])
+
+    def test_one_bad_item_does_not_hold_up_the_rest_and_is_noted_once(self):
+        items = [{"id": ident, "title": "t", "body": "b", "sender": "s"} for ident in ("x" * 999, "ok")]
+        readers = {"gcal": lambda realm, now: items}
+        new, said = inbox.step(self.realm, self.ask, NOW, readers)
+        self.assertEqual((new, len(said)), (1, 1))
+        inbox.step(self.realm, self.ask, NOW, readers, said=said)
+        notes = self.b.db.execute("SELECT text FROM events WHERE text LIKE 'gcal:%'").fetchall()
+        self.assertEqual(len(notes), 1)
 
     def test_realms_that_share_anything_are_refused(self):
         folder = self.tmp / "c"
