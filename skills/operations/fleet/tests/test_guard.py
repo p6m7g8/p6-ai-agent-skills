@@ -35,7 +35,8 @@ DENIED = [
 ]
 DIRECTS = [
     "fleet submit p6 t p --direct", "fleet submit --direct p6 t p",
-    "fleet submit p6 t p --dir", "fleet submit p6 t p --direc", "fleet submit p6 t p --d", "fleet submit p6 t - --direct",
+    "fleet submit p6 t p --dir", "fleet submit p6 t p --direc", "fleet submit p6 t p --d",
+    "fleet submit p6 t - --direct",
     "true; fleet submit p6 t p --direct", "bash -c 'fleet submit p6 t p --direct'",
     "echo $(fleet submit p6 t p --direct)",
 ]
@@ -120,14 +121,16 @@ class GuardTest(unittest.TestCase):
 
     def test_decide_and_the_rest_are_denied_in_every_mode(self):
         for mode in MODES:
-            for command in ("fleet decide p6 3", "bash -c 'bin/fleet decide p6 3'", "fleet login p6", "fleet retry p6 1",
-                            "fleet top p6", "fleet broker p6", "cat x/admin.sock", "python3 -m fleet.cli decide p6 1"):
+            for command in ("fleet decide p6 3", "bash -c 'bin/fleet decide p6 3'", "fleet login p6",
+                            "fleet retry p6 1", "fleet top p6", "fleet broker p6", "cat x/admin.sock",
+                            "python3 -m fleet.cli decide p6 1"):
                 out = run_guard(bash(command, permission_mode=mode))
                 self.assertEqual(out["permissionDecision"], "deny", f"{mode}: {command}")
 
     def test_each_reason_says_what_to_do(self):
-        for command, word in (("fleet login p6", "user"), ("fleet decide p6 1", "request"), ("fleet retry p6 1", "show"),
-                              ("fleet top p6", "people"), ("fleet worker p6 a worker", "fleet up"),
+        for command, word in (("fleet login p6", "user"), ("fleet decide p6 1", "request"),
+                              ("fleet retry p6 1", "show"), ("fleet top p6", "people"),
+                              ("fleet worker p6 a worker", "fleet up"),
                               ("cat admin.sock", "commands")):
             self.assertIn(word, run_guard(bash(command))["permissionDecisionReason"], command)
 

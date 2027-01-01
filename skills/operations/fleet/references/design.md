@@ -55,8 +55,10 @@ each goal (round, and the jobs that came back), then only a quiet `thinking` lin
 the reply or tool inputs. When the round ends it reads what the broker accepted from the ledger: the new jobs with their
 real ids, states, and needs, or the report, or why the plan was refused. While its goals' jobs run, a thread reads the
 ledger read only and prints one line for each state change, with the exact `fleet accept`, `cancel`, `show`, or
-`decide` command, for a person watching the window (main does not relay it). The watch follows the open goals of its group,
-so two dispatcher windows of one group print the same state changes; the header and the `thinking` line are the goal each claimed. Held content is never printed. A display error is dropped, never raised.
+`decide` command, for a person watching the window (main does not relay it). The watch follows the open goals of its
+group,
+so two dispatcher windows of one group print the same state changes; the header and the `thinking` line are the goal
+each claimed. Held content is never printed. A display error is dropped, never raised.
 
 ## Epics
 
@@ -71,7 +73,8 @@ fleet submit p6 "Search" "Build ..." --epic search
 `fleet submit` gives the goal to a dispatcher. `--direct` skips it for one plain job outside any epic. The broker refuses
 direct work in an epic. A goal has one dispatcher at a time; an epic may have several (see Scaling).
 
-Each window is titled `REALM (role) N [model/effort]`, for example `p6 (worker) 1 [sonnet-5-5/high]`. A window in an epic
+Each window is titled `REALM (role) N [model/effort]`, for example `p6 (worker) 1 [sonnet-5-5/high]`. A window in an
+epic
 group adds the epic name at the end, and `top` is just `p6 (top)`. The model is the one in `models` for that role,
 without `claude-`. The effort is the realm's `efforts` entry for the role, or `default` when there is none. Only the
 title changes: the window names (`search.worker1`) stay the keys for focus, close, `down --epic`, and the ledger.
@@ -85,12 +88,15 @@ no flag, so Claude uses its own default.
 `--workers` and `--checkers` are how many windows to start with. The scaler, which `up` starts, checks every 10 seconds
 and opens more dispatchers, workers, and checkers when ready jobs wait. Plain code decides; no model is involved.
 
-- It works per group (epic, or none) and role, and only in a group that already has windows. It never reopens a group closed by
+- It works per group (epic, or none) and role, and only in a group that already has windows. It never reopens a group
+  closed by
   `fleet down --epic`. Extra windows stay open until `fleet down`.
 - A dispatcher window is opened when ready goals (kind `plan`) wait and no dispatcher in that group is idle. A goal that
   waits for its own jobs is not ready. Two dispatchers in one group are safe: the broker gives each goal to one of them
-  at a time through its lease, and each window is titled by its own number (`board.py` is read-only and keeps no shared state).
-- `max_workers` for each role (dispatchers included, over all groups) and the day budget are the ceiling. It opens a window only if spent today plus
+  at a time through its lease, and each window is titled by its own number (`board.py` is read-only and keeps no shared
+  state).
+- `max_workers` for each role (dispatchers included, over all groups) and the day budget are the ceiling. It opens a
+  window only if spent today plus
   `job_budget_usd` for each running job, each idle window with work, and each new window fits.
 - A window with no live worker is replaced under its own name. A new window has 60 seconds to say hello.
 - If opening fails, it waits longer and notes it once. `windows.hold` keeps `up`, `down`, and it apart.
@@ -197,15 +203,21 @@ The fleet refuses to start if they do.
 
 Main hears from the fleet only when something needs it. The broker writes each alert to the `alerts` table in the same
 atomic change as the event behind it, so none is lost if nobody listens or the broker restarts. `fleet wait REALM` asks
-the `alerts` op, which blocks up to 60 seconds and is then asked again. It prints each waiting alert as one line, flushes,
+the `alerts` op, which blocks up to 60 seconds and is then asked again. It prints each waiting alert as one line,
+flushes,
 only then marks them delivered, and exits. Main runs it in the background, so its exit wakes main.
 
 | Alert | When |
 | :- | :- |
-| `done`, `failed`, `review` | A job nobody planned (a goal, `--direct`, `--research`) reaches that state. A retry that ends again alerts again. A cancel does not. |
-| `held` | A lookup answer, a web question, or an outside item is held for a person. Main tells the user to read it with `fleet show`, then runs `accept` or `cancel` as the user says; an outside item's `accept` carries the user's words |
-| `write` | A write asks for a yes, and later is `written`, `unsure`, or `expired`. The user's own yes or no does not. The user answers with `fleet decide` |
+| `done`, `failed`, `review` | A job nobody planned (a goal, `--direct`, `--research`) reaches that state. |
+| `held` | A lookup answer, a web question, or an outside item is held for a person. |
+| `write` | A write asks for a yes, and later is `written`, `unsure`, or `expired`. |
 | `budget` | The day budget is spent while queued work could run but for it; once a day. The `serve` loop notices this |
+
+For the `done`, `failed`, `review` row: A retry that ends again alerts again. A cancel does not.
+For the `held` row: Main tells the user to read it with `fleet show`, then runs `accept` or `cancel` as the user says;
+an outside item's `accept` carries the user's words.
+For the `write` row: The user's own yes or no does not. The user answers with `fleet decide`.
 
 - An alert holds only ids, states, the source name from the known list, a goal's title typed by a person (cleaned, one
   line, 40 characters), and the next command. Never a result, a failure text, a held text, a write payload, or an
@@ -233,7 +245,8 @@ for each fleet command it finds. It prints `deny` or nothing, never `ask` or `al
 user through main, and it is not documented whether it still prompts in `bypassPermissions`, `dontAsk`, auto, or
 headless modes. Every deny has a one-line reason that says what main does instead.
 
-- `deny`: `login`, `decide`, `retry`, `top`, the commands `up` starts, any mention of `admin.sock` or `ledger.db`, use of
+- `deny`: `login`, `decide`, `retry`, `top`, the commands `up` starts, any mention of `admin.sock` or `ledger.db`, use
+  of
   `fleet`'s Python modules, and a fleet command too tangled to read.
 - `deny` also covers `submit --direct` (including argparse's shortened `--dir`); the reason says to submit without it.
 - `fleet answer REALM ID yes|no --sha SHA` gets no answer only if the user's latest prompt in this same session gave
@@ -281,7 +294,8 @@ Limits:
   "command": "python3 -B /path/to/skills/operations/fleet/hooks/said.py"}]}]}}
 ```
 
-- The settings example for `guard.py` below leaves out AskUserQuestion on purpose: in `settings.json` a hook is active in every
+- The settings example for `guard.py` below leaves out AskUserQuestion on purpose: in `settings.json` a hook is active
+  in every
   session, so it would block that tool for all other work. With the skill, the hook covers the whole session once
   the skill is used, so that tool is blocked there for other work too.
 - The hook cannot stop main from typing a question as plain text. Only the instructions in `SKILL.md` do that.
@@ -290,7 +304,8 @@ Limits:
   socket. The walls are the sandbox, the held state, and the gate's exact-payload yes.
 
 - It catches mistakes and is not a security wall. A shell script, an alias, a variable that holds `fleet`, or a program
-  that talks to the socket by itself gets past it. The walls are the sandbox, the held state, and the gate's exact-payload
+  that talks to the socket by itself gets past it. The walls are the sandbox, the held state, and the gate's
+  exact-payload
   yes.
 - Input it cannot parse is denied only if it mentions `fleet`, `admin.sock`, or `ledger.db`, so that unrelated commands
   still run. A crash in the hook itself is handled the same way.

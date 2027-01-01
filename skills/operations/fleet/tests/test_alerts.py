@@ -29,7 +29,8 @@ def report(text="all done"):
 
 class AlertCase(RealmCase):
     def open(self, **more):
-        raw = {**RAW, "name": "alpha", "research": "ask", "lookups": ["gcal"], "gws_config": str(self.tmp / "g"), **more}
+        raw = {**RAW, "name": "alpha", "research": "ask", "lookups": ["gcal"],
+               "gws_config": str(self.tmp / "g"), **more}
         self.realm = config.parse(raw)
         self.b = broker.Broker(self.realm)
         self.addCleanup(self.b.db.close)
@@ -78,7 +79,8 @@ class KindsTest(AlertCase):
         for _ in range(broker.MAX_ATTEMPTS):
             self.turn("checker", "no verdict")
         self.assertEqual(self.b.job(one)["state"], "review")
-        self.assertEqual(self.news(), [f"#{one} review: a person must look: run fleet show alpha {one} and relay it to the user"])
+        self.assertEqual(self.news(), [
+            f"#{one} review: a person must look: run fleet show alpha {one} and relay it to the user"])
 
     def test_a_direct_job_and_a_research_question_alert_when_done(self):
         direct = self.b.submit("t", "p", kind="work")
@@ -293,7 +295,8 @@ class UpgradeTest(AlertCase):
         now = time.time()
         db.execute("INSERT INTO jobs (kind, title, prompt, state, created, finished) VALUES"
                    " ('plan', 'old', 'p', 'done', ?, ?)", (now, now))
-        db.execute("INSERT INTO jobs (kind, title, prompt, state, created) VALUES ('work', 'q', 'p', 'queued', ?)", (now,))
+        db.execute("INSERT INTO jobs (kind, title, prompt, state, created)"
+                   " VALUES ('work', 'q', 'p', 'queued', ?)", (now,))
         db.execute("INSERT INTO spend VALUES (?, 1, 999)", (now,))
         db.close()
         self.b = broker.Broker(self.realm)
