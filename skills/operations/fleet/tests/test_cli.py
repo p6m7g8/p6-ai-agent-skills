@@ -1,3 +1,5 @@
+import fcntl
+import threading
 import types
 
 from .helpers import RealmCase
@@ -19,6 +21,24 @@ class OnlyOneTest(RealmCase):
         self.assertEqual(ran, ["first"])
         second(self.realm, args)
         self.assertEqual(ran, ["first", "second"])
+
+
+class WaitGoneTest(RealmCase):
+    def setUp(self):
+        super().setUp()
+        self.realm.state.mkdir(parents=True)
+        self.hold = open(self.realm.state / "broker.lock", "a", encoding="utf-8")
+        self.addCleanup(self.hold.close)
+        fcntl.flock(self.hold, fcntl.LOCK_EX)
+
+    def test_waits_until_the_old_broker_is_gone(self):
+        threading.Timer(0.3, self.hold.close).start()
+        cli.wait_gone(self.realm)
+        self.assertTrue(self.hold.closed)
+
+    def test_says_so_when_something_will_not_stop(self):
+        with self.assertRaisesRegex(SystemExit, "broker has not stopped"):
+            cli.wait_gone(self.realm, seconds=0.2)
 
 
 class PlanWindowsTest(RealmCase):
