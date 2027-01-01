@@ -160,6 +160,8 @@ def main(argv=None):
     copy.add_argument("folder")
     add("cancel", lambda r, a: broker.call(r.socket, "cancel", job_id=a.id), "cancel a job").add_argument(
         "id", type=int)
+    add("retry", lambda r, a: broker.call(r.socket, "retry", job_id=a.id), "give a failed job more tries"
+        ).add_argument("id", type=int)
     add("decide", decide, "see one write in full, then say yes or no").add_argument("id", type=int)
     add("status", status, "print the fleet once")
     add("top", lambda r, a: top.run(r, launcher.Windows(r)), "watch the fleet")
@@ -172,7 +174,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         args.run(config.load(args.realm), args)
-    except (config.ConfigError, handover.HandoverError, sandbox.SandboxError, broker.Refused) as exc:
+    except (config.ConfigError, handover.HandoverError, sandbox.SandboxError, broker.Refused,
+            broker.ledger.VersionError) as exc:
         raise SystemExit(f"fleet: {exc}") from None
     except (FileNotFoundError, ConnectionError) as exc:
         raise SystemExit(f"fleet: is it up? ({exc})") from None

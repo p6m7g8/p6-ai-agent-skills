@@ -47,6 +47,14 @@ class BrokerTest(RealmCase):
             thread.join()
         self.assertEqual(wrong[:3], [])
 
+    def test_a_reply_full_of_braces_cannot_hold_up_the_broker(self):
+        began = time.monotonic()
+        for text in ('{"a":' * 16_000, "{" * 80_000):
+            with self.assertRaises(broker.Refused):
+                broker.last_json(text)
+        self.assertLess(time.monotonic() - began, 2)
+        self.assertEqual(broker.last_json('if (x) { y } then {"verdict": "pass"}'), {"verdict": "pass"})
+
     def test_work_is_done_only_after_a_check_passes(self):
         one = self.b.submit("t", "p")
         self.run_one("worker")
@@ -189,3 +197,46 @@ class BrokerTest(RealmCase):
         self.addCleanup(view.close)
         with self.assertRaises(sqlite3.OperationalError):
             view.execute("DELETE FROM jobs")
+
+    def test_failed_need_holds_the_next_job_until_a_person_retries(self):
+        one = self.b.submit("a", "p")
+        two = self.b.submit("b", "p", needs=[one])
+        for _ in range(3):
+            self.run_one("worker", "boom", ok=False)
+        self.assertIsNone(self.b.claim("t", "worker"))
+        self.assertEqual(self.why(two), f"blocked: #{one} is failed")
+        self.b.retry(one)
+        self.assertEqual(self.why(two), f"needs #{one}")
+        self.assertEqual(self.run_one("worker")["attempt"], 4)
+        self.run_one("checker", '{"verdict": "pass"}')
+        self.assertEqual(self.b.claim("t", "worker")["id"], two)
+
+    def why(self, job_id):
+        return ledger.waiting_for(self.b.db, self.b.job(job_id), self.realm.day_budget_usd)
+
+    def test_retry_refuses_unsafe_jobs(self):
+        one = self.b.submit("a", "p")
+        with self.assertRaises(broker.Refused):
+            self.b.retry(one)
+        self.b.db.execute("UPDATE jobs SET state = 'review', wrote = 1")
+        with self.assertRaises(broker.Refused):
+            self.b.retry(one)
+
+    def test_lost_and_cancelled_runs_are_not_free(self):
+        self.b.submit("a", "p")
+        self.b.claim("t", "worker")
+        self.b.reap(time.time() + 500)
+        self.assertEqual(ledger.spent_today(self.b.db), self.realm.job_budget_usd)
+        self.b.cancel(self.b.claim("t", "worker")["id"])
+        self.assertEqual(ledger.spent_today(self.b.db), 2 * self.realm.job_budget_usd)
+
+    def test_spent_budget_is_the_stated_reason(self):
+        self.b.submit("a", "p")
+        two = self.b.submit("b", "p")
+        self.run_one("worker", cost=self.realm.day_budget_usd)
+        self.assertEqual(self.why(two), "day budget spent")
+
+    def test_other_ledger_version_is_refused(self):
+        self.b.db.execute("PRAGMA user_version = 99")
+        with self.assertRaises(ledger.VersionError):
+            ledger.connect(self.realm.db)

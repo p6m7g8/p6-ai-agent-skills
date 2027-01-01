@@ -21,14 +21,16 @@ MAX_LINE = 1_000_000
 
 def last_json(text: str) -> dict:
     """The last JSON object in a model's reply; replies often wrap it in prose."""
-    decoder, found = json.JSONDecoder(), None
+    decoder, found, misses = json.JSONDecoder(), None, 0
     at = text.find("{")
-    while at != -1:
+    while at != -1 and misses < 500:  # each miss can read far ahead, and the broker waits meanwhile
         try:
             value, end = decoder.raw_decode(text, at)
             found, at = value, text.find("{", end)
-        except json.JSONDecodeError:
-            at = text.find("{", at + 1)
+        except (json.JSONDecodeError, RecursionError):
+            at, misses = text.find("{", at + 1), misses + 1
+    if misses >= 500:
+        raise Refused("reply has too many stray braces")
     if not isinstance(found, dict):
         raise Refused("reply holds no JSON object")
     return found
@@ -87,12 +89,7 @@ class Broker(Gate):
     def _pick(self, role):
         rows = self.db.execute("SELECT * FROM jobs WHERE state = 'queued' ORDER BY id").fetchall()
         for row in rows:
-            states = {self.job(n)["state"] for n in json.loads(row["needs"])}
-            if states & {"failed", "review", "cancelled"}:
-                self.db.execute("UPDATE jobs SET state = 'failed', finished = ?, result = ? WHERE id = ?",
-                                (time.time(), "a job this one needs did not finish", row["id"]))
-                self.log(row["id"], "failed: a needed job did not finish")
-            elif KINDS[row["kind"]] == role and states <= {"done"}:
+            if KINDS[row["kind"]] == role and not ledger.waiting_for(self.db, row, self.realm.day_budget_usd):
                 return dict(row)
         return None
 
@@ -120,9 +117,6 @@ class Broker(Gate):
     @contextlib.contextmanager
     def change_if_any(self, role):
         with self.lock:
-            if ledger.spent_today(self.db) >= self.realm.day_budget_usd:
-                yield None
-                return
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 yield self._pick(role)
@@ -180,7 +174,7 @@ class Broker(Gate):
         """Run again, unless it may have written something or has used its attempts."""
         if job["wrote"]:
             self._set(job["id"], "review", "stopped after asking for a write; a person must look")
-        elif job["attempt"] >= MAX_ATTEMPTS:
+        elif job["attempt"] % MAX_ATTEMPTS == 0:
             self._set(job["id"], "failed", f"failed after {job['attempt']} attempts: {why}")
             if job["kind"] == "check":
                 self._set(job["parent"], "review", "the check never finished; a person must look")
@@ -233,13 +227,35 @@ class Broker(Gate):
             rows = self.db.execute("SELECT * FROM jobs WHERE state = 'running' AND beat < ?", (cutoff,)).fetchall()
             for row in rows:
                 self.db.execute("UPDATE jobs SET lease = '' WHERE id = ?", (row["id"],))
+                self._charge_unknown(row)
                 self._retry(dict(row), "its runner went silent; an earlier try may have partly finished")
             return len(rows)
 
+    def _charge_unknown(self, job):
+        """A run that never reported its cost counts as the most it could have spent, not as free."""
+        most = self.realm.job_budget_usd
+        self.db.execute("UPDATE jobs SET cost = cost + ? WHERE id = ?", (most, job["id"]))
+        self.db.execute("INSERT INTO spend VALUES (?, ?, ?)", (time.time(), job["id"], most))
+
+    def retry(self, job_id):
+        """A person asks for more attempts. Jobs that need this one then continue on their own."""
+        with self.change():
+            job = self.job(job_id)
+            if job["state"] not in ("failed", "review"):
+                raise Refused(f"job {job_id} is {job['state']}; only failed or review jobs can be retried")
+            if job["wrote"]:
+                raise Refused(f"job {job_id} may have written something; submit a new job instead")
+            if job["kind"] == "check":
+                raise Refused(f"retry job {job['parent']}, the work this check is for")
+            self._set(job_id, "queued", "queued again by a person")
+
     def cancel(self, job_id):
         with self.change():
-            if self.job(job_id)["state"] in ("done", "failed", "cancelled"):
+            job = self.job(job_id)
+            if job["state"] in ("done", "failed", "cancelled"):
                 raise Refused(f"job {job_id} already ended")
+            if job["state"] == "running":
+                self._charge_unknown(job)
             self.db.execute("UPDATE jobs SET lease = '', finished = ? WHERE id = ?", (time.time(), job_id))
             self._set(job_id, "cancelled", "cancelled")
 
@@ -256,7 +272,7 @@ class Broker(Gate):
             self.db.execute("DELETE FROM workers WHERE name = ?", (name,))
 
 
-ADMIN_OPS = {"submit", "claim", "beat", "finish", "cancel", "hello", "goodbye", "job", "write", "decide",
+ADMIN_OPS = {"submit", "claim", "beat", "finish", "cancel", "retry", "hello", "goodbye", "job", "write", "decide",
              "claim_write", "finish_write", "untold", "told", "quit"}
 
 
