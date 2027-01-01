@@ -52,13 +52,14 @@ def save(realm, box: Path, limit=MAX_BYTES):
 
 
 def restore(archive: Path, part: str, dest: Path, skip=()):
-    """Unpack one top folder of an archive into a new folder. Links come last and are never written through."""
+    """Unpack one top folder of an archive into a new folder. Links come last and are never written through.
+    If anything is wrong, the new folder is removed."""
     dest.mkdir(mode=0o700)
     files, links, size, skipped = {}, [], 0, set()
     try:
         with tarfile.open(archive, "r:") as tar:
             for count, item in enumerate(tar):
-                if count > MAX_FILES:
+                if count >= MAX_FILES:
                     raise HandoverError("the work holds too many files")
                 top, *rest = item.name.split("/")
                 if top != part or set(rest) & set(skip) or (item.islnk() and item.linkname in skipped):
@@ -86,26 +87,31 @@ def restore(archive: Path, part: str, dest: Path, skip=()):
             if os.path.realpath(target.parent) != os.path.normpath(root / target.parent.relative_to(dest)):
                 raise HandoverError(f"a link inside a link: {clean(str(target))[-200:]}")
             os.symlink(goes_to, target)
-    except (tarfile.TarError, OSError) as exc:
-        raise HandoverError(f"the work could not be unpacked: {exc}") from None
+    except BaseException as exc:
+        shutil.rmtree(dest, ignore_errors=True)
+        if isinstance(exc, (tarfile.TarError, OSError)):
+            raise HandoverError(f"the work could not be unpacked: {exc}") from None
+        raise
 
 
 def read(archive: Path, name: str, limit: int) -> bytes:
     """One plain file from the archive, or nothing if it is not there."""
     try:
         with tarfile.open(archive, "r:") as tar:
-            item = tar.getmember(name)
-            if not item.isreg() or item.size > limit:
-                raise HandoverError(f"{name} must be a plain file of at most {limit} bytes")
+            found = [item for item in tar if item.name == name]
+            if not found:
+                return b""
+            item = found[0]
+            if len(found) > 1 or not item.isreg() or item.size > limit:
+                raise HandoverError(f"{name} must be one plain file of at most {limit} bytes")
             return tar.extractfile(item).read()
-    except KeyError:
-        return b""
-    except tarfile.TarError as exc:
+    except (tarfile.TarError, OSError) as exc:
         raise HandoverError(f"the work could not be read: {exc}") from None
 
 
 def quiet_git(where, *args, **env) -> str:
-    """Git with no config but the repo's own, and nothing that could run a program from it."""
+    """Git with no config but the repo's own. That config can still run programs, so never use this on a repo that
+    a worker made."""
     alone = {"PATH": os.environ["PATH"], "HOME": "/var/empty", "GIT_CONFIG_GLOBAL": "/dev/null",
              "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
     done = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", str(where),

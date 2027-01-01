@@ -1,0 +1,125 @@
+"""Runs whole jobs through the broker with a fake Claude, plus the launcher."""
+import json
+import subprocess
+import tarfile
+import unittest
+
+from .helpers import RAW, RealmCase
+
+from fleet import broker, config, handover, launcher, runner
+
+
+def pack(realm, box):
+    """Stands in for handover.save, which needs the Mac sandbox; test_handover.py covers the real one."""
+    with tarfile.open(handover.archive_of(box), "w") as tar:
+        tar.add(box / "work", "work")
+
+
+class FlowTest(RealmCase):
+    def setUp(self):
+        super().setUp()
+        repo = self.tmp / "src"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        (repo / "a.txt").write_text("start\n")
+        for args in (["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                                    "commit", "-qm", "a"]):
+            subprocess.run(["git", "-C", str(repo), *args], check=True)
+        self.realm = config.parse({**RAW, "name": "alpha", "repos": {"demo": str(repo)}})
+        self.b = broker.Broker(self.realm)
+        self.addCleanup(self.b.db.close)
+        self.seen = []
+
+    def ask(self, op, **args):
+        return getattr(self.b, op)(**args)
+
+    def step(self, role, reply, ok=True):
+        def fake(realm, job, box, ask, token):
+            files = {p.name for p in (box / "work").iterdir()}
+            self.seen.append((runner.prompt_for(job, ask), files))
+            (box / "work/out.txt").write_text(f"made by {job['id']}")
+            return ok, reply, 0.5, "sess"
+        return runner.step(self.realm, f"{role}1", role, self.ask, "", wait=0, run=fake, save=pack)
+
+    def test_plan_work_check_with_handover(self):
+        self.b.submit("goal", "do it", kind="plan", repo="demo")
+        self.step("dispatcher", json.dumps({"jobs": [{"title": "one", "prompt": "p1"},
+                                                     {"title": "two", "prompt": "p2", "needs": [0]}]}))
+        self.step("worker", "did one")
+        self.step("checker", '{"verdict": "pass"}')
+        prompt, files = self.seen[-1]
+        self.assertIn("did one", prompt)
+        self.assertTrue({"a.txt", "out.txt"} <= files)
+        self.step("worker", "did two")
+        self.assertIn(".needs", self.seen[-1][1])
+        self.step("checker", '{"verdict": "fail", "reason": "typo"}')
+        self.step("worker", "did two again")
+        self.assertIn("typo", self.seen[-1][0])
+        self.assertIsNone(self.step("worker", ""))
+
+    def test_source_repo_is_never_touched(self):
+        self.b.submit("t", "p", repo="demo")
+        job = self.step("worker", "x")
+        work = runner.box_of(self.realm, job) / "work"
+        remotes = subprocess.run(["git", "-C", str(work), "config", "--local", "--get-regexp", "^remote"],
+                                 capture_output=True, text=True).stdout
+        self.assertEqual(remotes, "")
+        self.assertFalse((self.tmp / "src/out.txt").exists())
+
+    def test_changes_after_the_job_are_not_what_gets_checked(self):
+        self.b.submit("t", "p")
+        job = self.step("worker", "x")
+        work = runner.box_of(self.realm, job) / "work"
+        (work / "late.txt").write_text("sneaky")
+        (work / "out.txt").unlink()
+        (work / "out.txt").symlink_to("/etc/hosts")
+        self.step("checker", '{"verdict": "pass"}')
+        self.assertEqual(self.seen[-1][1], {".git", "out.txt"})
+        kept = handover.read(handover.archive_of(runner.box_of(self.realm, job)), "work/out.txt", 99)
+        self.assertEqual(kept, b"made by 1")
+
+    def test_a_repo_cannot_send_earlier_work_through_its_own_link(self):
+        (self.tmp / "out").mkdir()
+        repo = self.tmp / "src"
+        (repo / ".needs").symlink_to(self.tmp / "out")
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                        "commit.gpgsign=false", "commit", "-qm", "b"], check=True)
+        self.b.submit("t", "p", repo="demo")
+        self.step("worker", "x")
+        self.step("checker", '{"verdict": "pass"}')
+        self.b.submit("t2", "p", repo="demo", needs=[1])
+        self.step("worker", "x")
+        self.assertEqual(list((self.tmp / "out").iterdir()), [])
+        self.assertIn("could not run", self.b.job(3)["feedback"])
+
+    def test_model_output_cannot_drive_the_terminal(self):
+        out = []
+        runner.show(json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "hi\x1b]0;evil\x07"}]}}), out.append)
+        self.assertEqual(out, ["hi]0;evil"])
+
+
+class WindowsTest(RealmCase):
+    def setUp(self):
+        super().setUp()
+        self.realm.state.mkdir(parents=True)
+        self.calls = []
+        self.w = launcher.Windows(self.realm, run=lambda *a: self.calls.append(a) or "42")
+
+    def test_only_closes_windows_it_opened(self):
+        self.w.open("worker1", "/x/fleet worker alpha worker1 worker")
+        with self.assertRaises(KeyError):
+            self.w.close("someone-else")
+        self.w.close("worker1")
+        self.assertEqual(self.calls[-1], (launcher.CLOSE, 42))
+        self.assertEqual(self.w.all(), {})
+
+    def test_refuses_shell_tricks(self):
+        for bad in ("x; rm -rf y", "x $(y)", "x\ny", 'x "y"'):
+            with self.assertRaises(ValueError):
+                self.w.open("worker1", bad)
+        self.assertEqual(self.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
