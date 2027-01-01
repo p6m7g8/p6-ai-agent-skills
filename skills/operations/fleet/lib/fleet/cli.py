@@ -7,8 +7,8 @@ import sys
 import time
 from pathlib import Path
 
-from . import (broker, config, gate, github_writer, handover, launcher, ledger, prune, runner, sandbox, secret,
-               slack_dm, top)
+from . import (broker, config, gate, github_writer, handover, inbox, launcher, ledger, prune, runner, sandbox,
+               secret, slack_dm, top)
 
 BIN = Path(__file__).resolve().parents[2] / "bin/fleet"
 
@@ -69,26 +69,37 @@ def only_one(loop):
     return run
 
 
+def plan_windows(realm, args, have):
+    """The windows to open, as (name, command). Refuses a plan that would pass the limit for the whole realm."""
+    broker.check_epic(args.epic)
+    if min(args.workers, args.checkers) < 1:
+        raise SystemExit("fleet: a group needs at least one worker and one checker")
+    prefix = f"{args.epic}." if args.epic else ""
+    plan = {"top": f"{BIN} top {realm.name}"}
+    for role, count in (("dispatcher", 1), ("worker", args.workers), ("checker", args.checkers)):
+        for n in range(1, count + 1):
+            command = f"{BIN} worker {realm.name} {prefix}{role}{n} {role}"
+            plan[f"{prefix}{role}{n}"] = command + (f" --epic {args.epic}" if args.epic else "")
+    for role in ("worker", "checker"):
+        total = sum(name.split(".")[-1].rstrip("0123456789") == role for name in {*have, *plan})
+        if total > realm.max_workers:
+            raise SystemExit(f"fleet: that makes {total} {role}s; {realm.name} allows {realm.max_workers} in all")
+    return [(name, command) for name, command in plan.items() if name not in have]
+
+
 def up(realm, args):
+    windows = launcher.Windows(realm)
+    plan = plan_windows(realm, args, windows.all())
     secret.read(realm, "claude")
     start_broker(realm)
     if realm.github and secret.have(realm, "github"):
         background(realm, "github-writer")
     if realm.slack_user and secret.have(realm, "slack-bot") and secret.have(realm, "slack-app"):
         background(realm, "slack")
-    windows = launcher.Windows(realm)
-    broker.check_epic(args.epic)
-    if max(args.workers, args.checkers) > realm.max_workers or min(args.workers, args.checkers) < 1:
-        raise SystemExit(f"{realm.name} allows 1 to {realm.max_workers} workers, and as many checkers")
-    prefix = f"{args.epic}." if args.epic else ""
-    plan = [("top", f"{BIN} top {realm.name}")]
-    for role, count in (("dispatcher", 1), ("worker", args.workers), ("checker", args.checkers)):
-        for n in range(1, count + 1):
-            command = f"{BIN} worker {realm.name} {prefix}{role}{n} {role}"
-            plan.append((f"{prefix}{role}{n}", command + (f" --epic {args.epic}" if args.epic else "")))
+    if realm.inputs:
+        background(realm, "inbox")
     for name, command in plan:
-        if name not in windows.all():
-            windows.open(name, command)
+        windows.open(name, command)
     print(f"{realm.name}: {len(windows.all())} windows open")
 
 
@@ -122,7 +133,10 @@ def get(realm, args):
     if Path(args.folder).exists():
         raise SystemExit(f"fleet: {args.folder} already exists")
     job = broker.call(realm.socket, "job", job_id=args.id)
-    handover.restore(handover.archive_of(runner.box_of(realm, job)), "work", Path(args.folder), skip=(".git", ".needs"))
+    archive = handover.archive_of(runner.box_of(realm, job))
+    if not archive.exists():
+        raise SystemExit(f"fleet: #{job['id']} has no files: it never finished its work, or fleet prune removed them")
+    handover.restore(archive, "work", Path(args.folder), skip=(".git", ".needs"))
     print(f"copied the files of #{job['id']} to {args.folder}")
 
 
@@ -181,6 +195,10 @@ def main(argv=None):
     copy.add_argument("folder")
     add("cancel", lambda r, a: broker.call(r.socket, "cancel", job_id=a.id), "cancel a job").add_argument(
         "id", type=int)
+    yes = add("accept", lambda r, a: broker.call(r.socket, "accept", job_id=a.id, goal=a.goal),
+              "say what to do with an item from outside")
+    yes.add_argument("id", type=int)
+    yes.add_argument("goal", help="what the worker should do with it")
     add("retry", lambda r, a: broker.call(r.socket, "retry", job_id=a.id), "give a failed job more tries"
         ).add_argument("id", type=int)
     add("decide", decide, "see one write in full, then say yes or no").add_argument("id", type=int)
@@ -189,6 +207,7 @@ def main(argv=None):
     add("top", lambda r, a: top.run(r, launcher.Windows(r)), "watch the fleet")
     add("broker", lambda r, a: broker.serve(r), "run the broker (started by up)")
     add("github-writer", only_one(github_writer.loop), "open approved pull requests (started by up)")
+    add("inbox", only_one(inbox.loop), "bring in outside items (started by up)")
     add("slack", only_one(slack_dm.loop), "connect the Slack DM (started by up)")
     work = add("worker", lambda r, a: runner.loop(r, a.name, a.role, a.epic), "run one worker (started by up)")
     work.add_argument("name")

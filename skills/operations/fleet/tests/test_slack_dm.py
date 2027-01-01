@@ -80,8 +80,10 @@ class SlackTest(RealmCase):
     def test_commands(self):
         self.text("do demo: tidy the readme")
         self.assertEqual(self.b.claim("d", "dispatcher")["repo"], "demo")
-        self.text("do nowhere: x")
-        self.assertIn("Not queued", self.posts[-1]["text"])
+        self.text("Do Nowhere: x")
+        self.assertIn("'Nowhere' is not", self.posts[-1]["text"])
+        self.text(": x")
+        self.assertEqual(self.posts[-1]["text"], slack_dm.HELP)
         self.text("status")
         self.assertIn("ALPHA", self.posts[-1]["text"])
 
