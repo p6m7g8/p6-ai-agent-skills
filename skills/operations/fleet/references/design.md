@@ -84,9 +84,24 @@ A yes lasts 30 minutes and fits one payload. If a writer dies halfway, the write
 ## Lookups
 
 A goal can need facts from a service such as a calendar. The dispatcher adds a `lookup` job with a source and search
-words. A script, not a model, runs that one search with the realm's own login and returns text. The jobs that need it get
-it as untrusted text in `.needs/ID/answer.md`, and no model ever holds the login. `lookups` in the realm config lists the
-sources allowed; the default is none. A lookup can only read.
+words. A script, not a model, runs that one search with the realm's own login and returns text. The jobs that need it
+get it as untrusted text in `.needs/ID/answer.md`, and no model ever holds the login. A lookup can only read.
+
+Strangers can write what a lookup finds, in an invite for example. So every answer is `held` until a person reads it
+with `fleet show` and runs `fleet accept`. Until then no model sees it. `fleet cancel` drops it and the jobs that need it.
+
+`lookups` in the realm config lists the sources allowed. The default is none.
+
+| Source | What it finds |
+| :- | :- |
+| `gcal`, `gdrive` | Events; file names and links, not contents |
+| `jira`, `confluence` | Issues; pages |
+| `hubspot` | Companies and deals, never contacts |
+| `rocketlane` | Projects |
+| `intercom` | Published help articles, never conversations, contacts, or companies |
+
+Airbase is left out because its API reference is not public. Gmail is left out on purpose: reading mail has its own
+safety steps, which this fleet does not do.
 
 ## Web research
 

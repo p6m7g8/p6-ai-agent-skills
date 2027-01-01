@@ -127,7 +127,7 @@ def submit(realm, args):
 
 def show(realm, args):
     job = broker.call(realm.socket, "job", job_id=args.id)
-    text = job["prompt"] if job["state"] == "held" else job["result"]
+    text = job["result"] or (job["prompt"] if job["state"] == "held" else "")
     print(f"#{job['id']} {job['state']}  ${job['cost']:.2f}\n{runner.clean(text)}")
 
 
@@ -200,7 +200,7 @@ def main(argv=None):
     add("cancel", lambda r, a: broker.call(r.socket, "cancel", job_id=a.id), "cancel a job").add_argument(
         "id", type=int)
     yes = add("accept", lambda r, a: broker.call(r.socket, "accept", job_id=a.id, goal=a.goal),
-              "say what to do with an item from outside, or let a web question go")
+              "say what to do with an item from outside, or let a web question or a lookup answer through")
     yes.add_argument("id", type=int)
     yes.add_argument("goal", nargs="?", default="", help="what to do with it, or a better web question")
     add("retry", lambda r, a: broker.call(r.socket, "retry", job_id=a.id), "give a failed job more tries"

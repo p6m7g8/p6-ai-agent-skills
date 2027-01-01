@@ -128,10 +128,18 @@ class Broker(Gate):
     def accept(self, job_id, goal):
         """A person says what to do with a held item. Their words come first, outside the untrusted block.
 
-        A held research question can go as it is, or be replaced by theirs.
+        A held research question can go as it is, or be replaced by theirs. A held lookup already has its answer, and
+        accepting it lets the jobs that need it read that answer.
         """
         with self.change():
             job = self.job(job_id)
+            if job["state"] != "held":
+                raise Refused(f"job {job_id} is {job['state']}, not held")
+            if job["kind"] == "lookup":
+                if goal.strip():
+                    raise Refused("a lookup takes no instructions; accept it or cancel it")
+                self._set(job_id, "done", "answer accepted by a person")
+                return
             if job["kind"] == "research":
                 self._may_research(job["repo"], json.loads(job["needs"]))  # the setting may have changed meanwhile
                 prompt = goal.strip() or job["prompt"]
@@ -139,8 +147,6 @@ class Broker(Gate):
                 prompt = f"{goal.strip()}\n\n{job['prompt']}"
             else:
                 raise Refused("say what to do with it")
-            if job["state"] != "held":
-                raise Refused(f"job {job_id} is {job['state']}, not held")
             self.db.execute("UPDATE jobs SET prompt = ? WHERE id = ?", (prompt, job_id))
             self._set(job_id, "queued", "accepted by a person")
 
@@ -224,6 +230,8 @@ class Broker(Gate):
                 self._verdict(job, result)
             elif job["kind"] == "plan":
                 self._plan(job, result)
+            elif job["kind"] == "lookup":
+                self._set(job_id, "held", "strangers may have written this answer; a person must accept it")
             else:
                 self._set(job_id, "done", "done")
             return self.job(job_id)["state"]

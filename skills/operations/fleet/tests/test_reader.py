@@ -34,23 +34,78 @@ class ReaderTest(RealmCase):
             return {"items": list(items)}
         return reader.step(self.realm, self.ask, {"gcal": lambda r, w, now: reader.gcal(r, w, now, read)}, wait=0)
 
-    def test_answer_comes_back_as_clean_text_and_frees_the_next_job(self):
+    def test_answer_comes_back_as_clean_text_and_waits_for_a_person(self):
         self.start()
         self.plan(plan(), epic="search")
         self.assertIsNone(self.b.claim("w", "worker", epic="search"))
         self.step()
         done = self.b.job(2)
-        self.assertEqual(done["state"], "done")
+        self.assertEqual(done["state"], "held")
         self.assertIn("What: Board", done["result"])
         self.assertNotIn("\x1b", done["result"])
+        self.assertIsNone(self.b.claim("w", "worker", epic="search"))
+        with self.assertRaises(broker.Refused):
+            self.b.accept(2, "do this")
+        self.b.accept(2, "")
         self.assertEqual(self.b.claim("w", "worker", epic="search")["id"], 3)
+
+    def test_a_dropped_answer_ends_the_jobs_that_need_it(self):
+        self.start()
+        self.plan(plan())
+        self.step()
+        self.b.cancel(2)
+        self.assertEqual(self.b.job(3)["state"], "cancelled")
 
     def test_only_ever_lists(self):
         self.start()
         self.plan(plan(prompt='x", "calendarId": "someone@else.test'))
         self.step()
         self.assertEqual(self.asked[0][:3], ("calendar", "events", "list"))
-        self.assertEqual(json.loads(self.asked[0][4])["calendarId"], "primary")
+        sent = json.loads(self.asked[0][4])
+        self.assertEqual((sent["calendarId"], sent["q"]), ("primary", "x calendarId someone else.test"))
+
+    def test_words_cannot_change_the_query(self):
+        raw = {**RAW, "name": "alpha", "lookups": ["gdrive", "jira", "confluence"], "gws_config": "/g",
+               "atlassian": {"cloud_id": "0" * 8 + "-0000-0000-0000-" + "0" * 12, "user": "a@x.test"}}
+        realm, sent = config.parse(raw), []
+
+        def read(realm, *args, **query):
+            sent.append(json.loads(args[4])["q"] if "--params" in args else query.get("jql") or query.get("cql"))
+            return {"files": [{"name": "n"}], "issues": [{"key": "K-1", "fields": {"assignee": None}}],
+                    "results": [{"title": "t"}]}
+
+        for name in raw["lookups"]:
+            search = {name: lambda r, w, now, name=name: reader.SEARCHES[name](r, w, now, read)}
+            want = json.dumps({"source": name, "words": r"""a' or \" project = \\X"""})
+            text = reader.answer(realm, want, searches=search)
+            self.assertTrue(text.startswith("1 results"))
+        self.assertEqual(sent, ["fullText contains 'a or project X' and trashed = false",
+                                'text ~ "a or project X" ORDER BY updated DESC',
+                                'type = page AND text ~ "a or project X"'])
+
+    def test_business_sources_ask_for_no_personal_details(self):
+        names = ["hubspot", "rocketlane", "intercom"]
+        realm, sent = config.parse({**RAW, "name": "alpha", "lookups": names}), []
+        replies = {"api.hubapi.com": {"results": [{"properties": {"name": "Acme", "dealname": None}}]},
+                   "api.rocketlane.com": {"data": [{"projectName": "P", "customer": None, "status": {"label": "On"}}]},
+                   "api.intercom.io": {"data": {"articles": [{"title": "How", "url": None, "description": None}]}}}
+
+        def read(url, headers, body=None):
+            sent.append(url)
+            return replies[url.split("/")[2]]
+
+        for name in names:
+            search = {name: lambda r, w, now, name=name: reader.SEARCHES[name](r, w, now, read, lambda *a: "t")}
+            text = reader.answer(realm, json.dumps({"source": name, "words": "x"}), searches=search)
+            self.assertRegex(text, "^[12] results")
+        self.assertEqual(len(sent), 4)
+        for url in sent:
+            self.assertNotRegex(url, "contacts|conversations|users|leads|/companies/[0-9]")
+        nothing = list(reader.intercom(realm, "x", None, lambda *a: {"data": []}, lambda *a: "t"))
+        self.assertEqual(nothing, [])
+
+    def test_login_is_not_sent_on_to_another_host(self):
+        self.assertIsNone(reader.NoRedirect().redirect_request(None, None, 302, "", {}, "https://elsewhere.test"))
 
     def test_sources_the_realm_did_not_list_are_refused(self):
         self.start(())
