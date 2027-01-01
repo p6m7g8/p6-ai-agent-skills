@@ -20,6 +20,7 @@ iTerm windows                             no window
 the check never finished, or the job may have written something and must not simply run again.
 
 A job whose needed job fails stays `queued` and says what blocks it. `fleet retry` on the failed job frees both.
+Cancelling a job also cancels the queued jobs that need it.
 `fleet top` shows why each queued job waits, using the same rule the broker uses to hand out work.
 
 A run that never reports its cost counts as its full job budget, so lost runs cannot slip past the day budget.
