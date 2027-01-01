@@ -24,7 +24,7 @@ class MailTest(RealmCase):
             return {"message": {"raw": raw}} if kind == "drafts" else {"raw": raw}
         if kind == "drafts":
             first = {"drafts": [{"id": "d1"}], "nextPageToken": "n"}
-            return {"drafts": [{"id": "d2"}]} if want.get("pageToken") else first
+            return {"drafts": [{"id": "d1"}, {"id": "d2"}]} if want.get("pageToken") else first
         return {"messages": [{"id": "m1"}, {"id": "m2"}]}
 
     def find(self):
@@ -41,6 +41,13 @@ class MailTest(RealmCase):
         self.assertEqual((folder.stat().st_mode & 0o77, (folder / "msg-m1.eml").stat().st_mode & 0o77), (0, 0))
         drafts = [n for n, call in enumerate(self.calls) if call[0] == "drafts"]
         self.assertLess(max(drafts), min(n for n, call in enumerate(self.calls) if call[0] == "messages"))
+
+    def test_no_number_of_drafts_is_too_many(self):
+        def read(realm, service, users, kind, verb, flag, params):
+            page = int(json.loads(params).get("pageToken", 0))
+            more = {"nextPageToken": str(page + 1)} if page < 120 else {}
+            return {"drafts": [{"id": f"d{page}-{n}"} for n in range(100)], **more}
+        self.assertEqual(len(mail.Mail(self.realm, read, self.root).every("drafts")), 12_100)
 
     def test_one_failed_save_stops_everything(self):
         self.broken = "d2"
