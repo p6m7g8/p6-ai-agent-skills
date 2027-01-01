@@ -33,9 +33,11 @@ def install(realm):
                    stdout=subprocess.DEVNULL)
 
 
-def profile(realm, box: Path) -> dict:
+def profile(realm, box: Path, web=False) -> dict:
+    """A web researcher reads what strangers wrote, so it gets no host but Claude's own."""
+    hosts = CLAUDE_HOSTS if web else (*CLAUDE_HOSTS, *realm.domains)
     return {
-        "network": {"allowedDomains": [*CLAUDE_HOSTS, *realm.domains], "deniedDomains": [], "strictAllowlist": True},
+        "network": {"allowedDomains": list(hosts), "deniedDomains": [], "strictAllowlist": True},
         "filesystem": {"denyRead": list(HIDDEN), "allowRead": [str(box)], "allowWrite": [str(box)],
                        "denyWrite": [*NO_WRITE, str(box / "work/.git/commondir")]},
         "allowAppleEvents": False,
@@ -66,12 +68,12 @@ def environment(box: Path, token: str = "") -> dict:
     return env
 
 
-def command(realm, box: Path, argv: list) -> list:
+def command(realm, box: Path, argv: list, web=False) -> list:
     """The command line that runs argv inside the box. The profile file sits outside it."""
     if not (modules(realm) / "node_modules").is_dir():
         raise SandboxError("sandbox runtime missing; run: fleet init " + realm.name)
     path = box.with_suffix(box.suffix + ".json")
-    path.write_text(json.dumps(profile(realm, box)))
+    path.write_text(json.dumps(profile(realm, box, web)))
     path.chmod(0o600)
     node = shutil.which("node")
     if not node:
@@ -79,18 +81,21 @@ def command(realm, box: Path, argv: list) -> list:
     return [node, str(SRT / "sandbox.mjs"), str(modules(realm)), str(path), *argv]
 
 
-def popen(realm, box: Path, argv: list, token: str = "", **more) -> subprocess.Popen:
+def popen(realm, box: Path, argv: list, token: str = "", web=False, **more) -> subprocess.Popen:
     more.setdefault("stdin", subprocess.DEVNULL)
-    return subprocess.Popen(command(realm, box, argv), cwd=box / "work", env=environment(box, token), **more)
+    return subprocess.Popen(command(realm, box, argv, web), cwd=box / "work", env=environment(box, token), **more)
 
 
 def claude_argv(model: str, budget: float, system: str, web=False) -> list:
-    """Web search runs on Claude's side, so it needs no new host. What is searched for does leave, though."""
+    """Web search runs on Claude's side, so it needs no new host. What is searched for does leave, though.
+
+    With web, search is the only tool: no shell, and no files.
+    """
     exe = shutil.which("claude")
     if not exe:
         raise SandboxError("claude is not installed")
     return [os.path.realpath(exe), "--print", "--model", model, "--permission-mode", "bypassPermissions",
             "--output-format", "stream-json", "--verbose", "--max-budget-usd", str(budget),
-            "--setting-sources", "", "--strict-mcp-config", "--disallowedTools",
-            DENIED_TOOLS.replace("WebSearch,", "") if web else DENIED_TOOLS,
+            "--setting-sources", "", "--strict-mcp-config",
+            *(("--tools", "WebSearch") if web else ("--disallowedTools", DENIED_TOOLS)),
             "--append-system-prompt", system]

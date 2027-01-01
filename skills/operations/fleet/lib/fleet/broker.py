@@ -13,7 +13,8 @@ import time
 from . import intake, ledger
 from .gate import Gate, Refused, check_requests
 
-KINDS = {"plan": "dispatcher", "work": "worker", "check": "checker", "research": "worker"}
+KINDS = {"plan": "dispatcher", "work": "worker", "check": "checker", "research": "worker",
+         "lookup": "reader"}
 LOST_AFTER = 120
 ENDED = ("done", "failed", "cancelled", "review")
 MAX_ATTEMPTS = 3
@@ -105,6 +106,12 @@ class Broker(Gate):
         if repo or needs:
             raise Refused("research gets no repo and no earlier work, only its question")
 
+    def _may_look_up(self, step):
+        if step.get("source") not in self.realm.lookups:
+            raise Refused(f"this realm can look things up only in: {', '.join(self.realm.lookups) or 'nothing'}")
+        if step.get("needs"):
+            raise Refused("a lookup needs no earlier job, only its source and its search words")
+
     def offer(self, source, item):
         """Hold an item from outside until a person accepts it. Returns None if it is not new."""
         job = intake.to_job(source, item)
@@ -126,6 +133,7 @@ class Broker(Gate):
         with self.change():
             job = self.job(job_id)
             if job["kind"] == "research":
+                self._may_research(job["repo"], json.loads(job["needs"]))  # the setting may have changed meanwhile
                 prompt = goal.strip() or job["prompt"]
             elif goal.strip():
                 prompt = f"{goal.strip()}\n\n{job['prompt']}"
@@ -159,7 +167,7 @@ class Broker(Gate):
                     self.db.execute(
                         "UPDATE jobs SET state = 'running', worker = ?, lease = ?, model = ?, started = ?, beat = ?,"
                         " attempt = attempt + 1 WHERE id = ?",
-                        (worker, lease, self.realm.models[role], now, now, job["id"]))
+                        (worker, lease, self.realm.models.get(role, ""), now, now, job["id"]))
                     self.log(job["id"], f"started by {worker}")
                     return self.job(job["id"])
             with self.ready:
@@ -265,8 +273,10 @@ class Broker(Gate):
                     raise Refused(f"job {at} needs a title and a prompt")
                 if not all(isinstance(n, int) and 0 <= n < at for n in step.get("needs", [])):
                     raise Refused(f"job {at} may only need earlier jobs")
-                if step.get("kind", "work") not in ("work", "research"):
-                    raise Refused(f"job {at} must be work or research")
+                if step.get("kind", "work") not in ("work", "research", "lookup"):
+                    raise Refused(f"job {at} must be work, research, or lookup")
+                if step.get("kind") == "lookup":
+                    self._may_look_up(step)
                 if step.get("kind") == "research":
                     self._may_research("", step.get("needs"))
         except Refused as exc:
@@ -275,7 +285,11 @@ class Broker(Gate):
         ids = []
         for step in steps:
             needs, kind = json.dumps([ids[n] for n in step.get("needs", [])]), step.get("kind", "work")
-            ids.append(self._add(kind, str(step["title"]), str(step["prompt"]), parent=job["id"], epic=job["epic"],
+            prompt = str(step["prompt"])
+            if kind == "lookup":
+                prompt = json.dumps({"source": step["source"], "words": prompt})
+            epic = "" if kind == "lookup" else job["epic"]  # one reader serves every epic
+            ids.append(self._add(kind, str(step["title"]), prompt, parent=job["id"], epic=epic,
                                  repo=job["repo"] if kind == "work" else "", needs=needs, checked=int(kind == "work")))
             if kind == "research" and self.realm.research == "ask":
                 self._set(ids[-1], "held", "a model wrote this web question; a person must accept it")

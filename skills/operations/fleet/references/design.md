@@ -81,11 +81,19 @@ A worker cannot write to any service. It leaves a request in a file, and then:
 
 A yes lasts 30 minutes and fits one payload. If a writer dies halfway, the write becomes `unsure` and never reruns.
 
+## Lookups
+
+A goal can need facts from a service such as a calendar. The dispatcher adds a `lookup` job with a source and search
+words. A script, not a model, runs that one search with the realm's own login and returns text. The jobs that need it get
+it as untrusted text in `.needs/ID/answer.md`, and no model ever holds the login. `lookups` in the realm config lists the
+sources allowed; the default is none. A lookup can only read.
+
 ## Web research
 
 Workers cannot reach the web, because one that reads private files could leak them even in a search. A `research` job
 can search, but it starts in an empty folder with only its question: no repo and no earlier work. The jobs that need it
-get its answer as untrusted text in `.needs/ID/answer.md`.
+get its answer as untrusted text in `.needs/ID/answer.md`. Search is its only tool, so a hostile page finds no shell to
+use, and it can reach no host but Claude's own.
 
 `research` in the realm config is `off` (the default), `ask`, or `free`. The dispatcher has read the repo, so a question
 it writes could carry something out. With `ask`, each such question is `held` until a person reads it with `fleet show`
