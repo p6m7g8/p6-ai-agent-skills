@@ -1,0 +1,108 @@
+"""How `fleet top` looks: symbols, widths, the budget meter and colors. No ledger access here."""
+import locale
+import re
+import unicodedata
+
+SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+FANCY = {"running": "●", "queued": "○", "checking": "◐", "review": "◆", "held": "■", "stalled": "▲", "failed": "✖",
+         "done": "✔", "cancelled": "⊘"}
+PLAIN = {"running": "*", "queued": ".", "checking": "~", "review": "?", "held": "=", "stalled": "!", "failed": "x",
+         "done": "+", "cancelled": "-"}
+STYLE = {"running": "good", "checking": "info", "queued": "", "review": "bad", "held": "bad", "stalled": "bad",
+         "failed": "bad", "done": "dim", "cancelled": "dim"}
+
+
+def can_unicode() -> bool:
+    try:
+        ("".join(FANCY.values()) + SPIN + "█░─▕▏").encode(locale.getpreferredencoding(False))
+    except (UnicodeEncodeError, LookupError):
+        return False
+    return True
+
+
+def clean(text) -> str:
+    """Only printable characters, so ledger text cannot move the cursor or send escape codes."""
+    return "".join(c if c.isprintable() else " " for c in str(text))
+
+
+def cells(char) -> int:
+    if unicodedata.category(char) in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in "WF" else 1
+
+
+def width(text) -> int:
+    return sum(cells(c) for c in text)
+
+
+def fit(text, size, right=False) -> str:
+    """Cut or pad text to exactly size screen cells."""
+    out, used = "", 0
+    for char in text:
+        if used + cells(char) > size:
+            break
+        out, used = out + char, used + cells(char)
+    pad = " " * (size - used)
+    return pad + out if right else out + pad
+
+
+def ago(seconds) -> str:
+    seconds = max(0, int(seconds))
+    for size, unit in ((86400, "d"), (3600, "h"), (60, "m")):
+        if seconds >= size:
+            return f"{seconds // size}{unit} ago"
+    return f"{seconds}s ago"
+
+
+def rule(label, size, fancy) -> str:
+    """A section title with a line after it. Plain text gets just the label."""
+    if not fancy:
+        return f" {label}"
+    head = f" ── {label} "
+    return head + "─" * max(0, size - width(head))
+
+
+def meter(spent, budget, size, fancy):
+    """Returns the bar, a percent text and a style: green, then yellow, then red as the day budget fills."""
+    share = spent / budget if budget > 0 else (1.0 if spent > 0 else 0.0)
+    full = round(size * min(share, 1))
+    on, off = ("█", "░") if fancy else ("#", ".")
+    bar = on * full + off * (size - full)
+    text = f"{share * 100:.0f}%" if budget > 0 else "no budget"
+    style = "good" if share < 0.6 else "warn" if share < 0.85 else "bad"
+    return ("▕" + bar + "▏" if fancy else "[" + bar + "]"), text, style
+
+
+def spans(style, text):
+    """Split a line into (style, text) pieces where parts of it have their own color."""
+    if style not in ("counts", "chips"):
+        return [(style, text)]
+    out = []
+    for piece in re.split(r"(\s{2,})", text):
+        if style == "counts":
+            look = STYLE.get(next((s for s in STYLE if f" {s} " in f" {piece} "), ""), "")
+        else:
+            look = "bad" if "gone" in piece else "good" if "#" in piece else "dim" if "idle" in piece else ""
+        out.append((look, piece))
+    return out
+
+
+def styles(curses) -> dict:
+    """Curses attributes by style name: 256 colors if there are, else 8, else bold and dim only."""
+    base = {"": 0, "bad": curses.A_BOLD, "good": 0, "warn": curses.A_BOLD, "info": 0, "dim": curses.A_DIM,
+            "title": curses.A_REVERSE | curses.A_BOLD, "head": curses.A_BOLD | curses.A_UNDERLINE,
+            "rule": curses.A_DIM, "counts": 0, "chips": 0}
+    if not curses.has_colors():
+        return base
+    curses.use_default_colors()
+    big = curses.COLORS >= 256
+    colors = {"bad": (curses.COLOR_RED, -1), "good": (curses.COLOR_GREEN, -1), "warn": (208 if big else 3, -1),
+              "info": (curses.COLOR_CYAN, -1), "title": (0, 39 if big else curses.COLOR_CYAN),
+              "rule": (244 if big else curses.COLOR_BLUE, -1), "head": (curses.COLOR_CYAN, -1)}
+    for pair, (name, (fore, back)) in enumerate(colors.items(), 1):
+        curses.init_pair(pair, fore, back)
+        base[name] = (curses.A_BOLD if name == "title" else base[name]) | curses.color_pair(pair)
+    if big:
+        curses.init_pair(20, 244, -1)
+        base["dim"] = curses.color_pair(20)
+    return base
