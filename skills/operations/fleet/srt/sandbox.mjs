@@ -44,13 +44,15 @@ const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
 // The last act inside the sandbox is to kill all that is left in it, and that includes this shell. The exit code
 // goes out first on a pipe the command never holds. No code on the pipe means the run failed.
 // `kill -1` reaches everything this user may signal, so it must never run where the sandbox does not hold it in. The
-// test is whether this program, which is outside, can be signalled. A cancelled job goes the same way.
+// proof is that signalling this program, which is outside, is refused. If this program is gone there is no proof, so
+// nothing is killed and the run fails. A cancelled job goes the same way.
 const LAST_ACT = [
-  `end() { kill -0 ${process.pid} 2>/dev/null || kill -9 -1; exit 1; }`,
+  `held() { case $(LC_ALL=C kill -0 ${process.pid} 2>&1) in *"not permitted"*) return 0 ;; esac; return 1; }`,
+  "end() { held && kill -9 -1; exit 1; }",
   "trap end TERM INT HUP",
   '"$@" 3>&- <&0 &',
   "wait $!; code=$?",
-  `kill -0 ${process.pid} 2>/dev/null || echo $code >&3`,
+  "held && echo $code >&3",
   "end",
 ].join("\n");
 const wrapped = await SandboxManager.wrapWithSandbox(
