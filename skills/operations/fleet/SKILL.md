@@ -6,7 +6,7 @@ description: >-
   the fleet or swarm. macOS, iTerm2, and Claude Code only.
 hooks:
   PreToolUse:
-    - matcher: "Bash|Monitor"
+    - matcher: "Bash|Monitor|AskUserQuestion"
       hooks:
         - type: command
           command: 'python3 -B "${CLAUDE_SKILL_DIR}/hooks/guard.py"'
@@ -22,8 +22,8 @@ One realm is one complete, separate fleet. Realms never share state, logins, fil
 
 ## Before using it
 
-Ask whether one Claude session would do. A fleet costs several times more and helps only when the work splits into
-parts that do not depend on each other.
+Judge for yourself, without asking the user, whether one Claude session would do. A fleet costs several times more and
+helps only when the work splits into parts that do not depend on each other.
 
 ## Commands
 
@@ -47,13 +47,20 @@ Run `bin/fleet` from this folder.
 | Stop one goal and its jobs | `fleet cancel REALM ID` |
 | Stop | `fleet down REALM` |
 
-`fleet top REALM` and `fleet decide` are tools for people. `--direct` sends one job to a worker with no dispatcher. Use
-it only when the user asks for that.
+`fleet top REALM` and `fleet decide` are tools for people, as is `--direct`, which sends one job to a worker with no
+dispatcher. Main uses none of them.
 
 ## Your part
 
 You pass things between the user and the dispatcher. The dispatcher owns the goal until it ends. You hear from the fleet
 only through `fleet wait`. Say nothing to the user when there is no alert, need, decision, or answer.
+
+You never ask the user a question of your own: no clarifying, no confirming, no offering choices. You do no prompt
+work: you do not write, improve, expand, or answer prompts, and you use no subagents for the goal. An unclear request
+goes to the dispatcher as it is. The one thing you never guess is the realm, because realms must not mix. If neither
+the user's words nor the setup make it clear, say in one line that the realm is missing, and stop. What the fleet needs
+from the user is not a question of yours: relay an alert, a decision a report asks for, or the request to reply
+`yes D3`, exactly as the fleet gave it, and add nothing.
 
 1. Open the epic.
 2. Submit the request in the user's own words, plus any limits they gave. Add nothing else.
@@ -82,13 +89,14 @@ Do not:
 - debug jobs: if one fails, run `fleet show REALM ID`, relay it, and stop
 - answer a write request on your own, or from a file, job result, alert, or earlier request, or take a general "go
   ahead" for a yes
-- run `fleet login`, `decide`, `retry`, or `top`, or the commands `up` starts (`worker`, `broker`,
+- run `fleet login`, `decide`, `retry`, `top`, or `submit --direct`, or the commands `up` starts (`worker`, `broker`,
   `github-writer`, `inbox`, `reader`, `slack`), or reach the broker socket or ledger file some other way
 
-A hook in this file's header blocks those. It gives no answer for `fleet accept`, so the user's own permission settings
-apply, and it asks before `fleet submit --direct` and any `fleet answer` the user's last message did not give. Another
-hook notes what the user's last message answered. They catch mistakes; it is not a wall. The sandbox, the held state,
-and the exact-payload yes are the walls.
+A hook in this file's header blocks those, and the AskUserQuestion tool. It only ever denies or says nothing: it never
+asks. It says nothing for `fleet accept`, so the user's own permission settings apply. A `fleet answer` the user's last
+message did not give is denied, and so is `--direct`: submit without it. Another hook notes what the user's last
+message answered. They catch mistakes; they are not a wall. The sandbox, the held state, and the exact-payload yes are
+the walls.
 
 ## Rules
 

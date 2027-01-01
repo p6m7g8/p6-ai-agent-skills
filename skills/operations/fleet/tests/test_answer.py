@@ -83,39 +83,39 @@ class GuardTest(Realms):
         return (self.ask(*args, **more) or {}).get("permissionDecision")
 
     def test_only_the_matching_answer_passes_without_a_decision(self):
-        self.assertEqual(self.decision(), "ask")  # nothing said yet
+        self.assertEqual(self.decision(), "deny")  # nothing said yet
         prompt_hook("s1", "yes D3")
         self.assertIsNone(self.ask())
         self.assertIsNone(self.ask("bash -c '" + self.CMD + "'"))
         for command, session in ((self.CMD.replace("yes", "no"), "s1"), (self.CMD.replace(" 3 ", " 4 "), "s1"),
                                  (self.CMD, "other"), (self.CMD.replace("alpha 3", "alpha 30"), "s1"),
                                  ("echo x; " + self.CMD.replace(" 3 ", " 5 "), "s1")):
-            self.assertEqual(self.decision(command, session), "ask", command)
+            self.assertEqual(self.decision(command, session), "deny", command)
 
     def test_a_realm_named_in_the_prompt_must_match(self):
         prompt_hook("s1", "yes alpha D3")
-        self.assertEqual(self.decision(self.CMD.replace("alpha", "p6")), "ask")
+        self.assertEqual(self.decision(self.CMD.replace("alpha", "p6")), "deny")
         self.assertIsNone(self.ask())
 
     def test_one_answer_without_a_realm_serves_only_the_first_realm(self):
         prompt_hook("s1", "yes D3")
         self.assertIsNone(self.ask(self.CMD.replace("alpha", "p6")))
-        self.assertEqual(self.decision(), "ask")
+        self.assertEqual(self.decision(), "deny")
         self.assertIsNone(self.ask(self.CMD.replace("alpha", "p6")))
 
     def test_a_newer_prompt_or_an_old_record_asks(self):
         prompt_hook("s1", "yes D3")
         said.write("s1", {**said.read("s1"), "ts": time.time() - 3600})
-        self.assertEqual(self.decision(), "ask")
+        self.assertEqual(self.decision(), "deny")
         prompt_hook("s1", "yes D3")
         prompt_hook("s1", "actually wait")
-        self.assertEqual(self.decision(), "ask")
+        self.assertEqual(self.decision(), "deny")
 
-    def test_where_nothing_can_ask_it_is_a_deny_that_says_what_to_reply(self):
-        for mode in ("bypassPermissions", "dontAsk", "auto"):
+    def test_without_the_users_yes_it_is_a_deny_in_every_mode_and_never_an_ask(self):
+        for mode in ("default", "plan", "bypassPermissions", "dontAsk", "auto"):
             out = self.ask(permission_mode=mode)
             self.assertEqual(out["permissionDecision"], "deny", mode)
-            self.assertIn("reply yes D3 or no D3", out["permissionDecisionReason"])
+            self.assertIn("has not said yes or no to that request yet", out["permissionDecisionReason"])
         prompt_hook("s1", "yes D3")
         self.assertIsNone(self.ask(permission_mode="bypassPermissions"))
 
@@ -128,7 +128,7 @@ class GuardTest(Realms):
                         "fleet answer alpha 3 yes --sha " + SHA + " --by terminal",
                         "fleet answer alpha D3 yes --sha " + SHA,
                         "fleet answer alpha 3 yes --sha $(x)", "bash -c 'fleet answer alpha 4 yes --sha " + SHA + "'"):
-            self.assertEqual(self.decision(command), "ask", command)
+            self.assertEqual(self.decision(command), "deny", command)
 
     def test_broken_or_missing_records_never_pass(self):
         prompt_hook("s1", "yes D3")
@@ -140,18 +140,18 @@ class GuardTest(Realms):
                      json.dumps({"answer": "maybe", "ids": [3], "realm": "", "ts": now}),
                      json.dumps({"answer": "yes", "ids": [True], "realm": "", "ts": now})):
             path.write_text(text)
-            self.assertEqual(self.decision(), "ask", text)
+            self.assertEqual(self.decision(), "deny", text)
         path.write_text(good)
         os.chmod(path, 0o644)  # not private
-        self.assertEqual(self.decision(), "ask")
+        self.assertEqual(self.decision(), "deny")
         os.chmod(path, 0o600)
         self.assertIsNone(self.ask())
         path.unlink()
         path.symlink_to(self.tmp / "elsewhere")
-        self.assertEqual(self.decision(), "ask")
+        self.assertEqual(self.decision(), "deny")
         for data in ({"tool_name": "Bash", "tool_input": {"command": self.CMD}},
                      bash(self.CMD, session_id=5), bash(self.CMD, session_id="")):
-            self.assertEqual(run_guard(data, FLEET_STATE=os.environ["FLEET_STATE"])["permissionDecision"], "ask")
+            self.assertEqual(run_guard(data, FLEET_STATE=os.environ["FLEET_STATE"])["permissionDecision"], "deny")
 
     def test_request_gets_no_decision_and_decide_is_still_denied(self):
         prompt_hook("s1", "yes D3")
@@ -178,11 +178,11 @@ class ProcessTest(Realms):
             self.assertEqual(done.returncode, 0, done.stderr)
             return json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"] if done.stdout else None
 
-        self.assertEqual(guard(), "ask")
+        self.assertEqual(guard(), "deny")
         prompt_hook("p1", "no D3")
         self.assertIsNone(guard())
         prompt_hook("p1", "no D3 but also merge it")
-        self.assertEqual(guard(), "ask")
+        self.assertEqual(guard(), "deny")
 
     def test_skill_md_declares_the_prompt_hook(self):
         front = (ROOT / "SKILL.md").read_text().split("---")[1]

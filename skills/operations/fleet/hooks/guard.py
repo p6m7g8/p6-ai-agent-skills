@@ -2,9 +2,11 @@
 """PreToolUse hook for the fleet skill: keeps main away from fleet commands that belong to the user or to `up`.
 
 This catches mistakes. It is not a security wall: the sandbox, the held state, and the gate's exact-payload yes are.
-It reads hook JSON on stdin and prints a `deny` or `ask` decision, or nothing. It never prints `allow`, so the user's
-normal permission prompts stay as they are. `fleet accept` gets no answer in any mode: main runs it when the user says
-so, and the user's own permission settings decide. Standard library only.
+It reads hook JSON on stdin and prints a `deny` decision, or nothing. It never prints `ask` or `allow`: main must never
+cause a question, and the user's normal permission prompts stay as they are. `fleet accept` gets no answer in any mode:
+main runs it when the user says so in chat, and the user's own permission settings decide. It also denies the
+AskUserQuestion tool.
+Standard library only.
 
 The shell reading is in shell.py, beside this file. If it cannot be loaded, anything that mentions fleet is denied.
 """
@@ -21,19 +23,20 @@ except Exception:  # a broken install must not turn the guard off
     shell = None
 
 DENY = {
-    "login": "only the user runs fleet login; tell them to run it",
-    "decide": "only the user answers a write request; give them the fleet decide command to run",
-    "retry": "main does not debug jobs; show the user fleet show REALM ID instead",
+    "login": "fleet login takes a secret that must not pass through chat; the user opens it in their own terminal",
+    "decide": "main never answers for the user; show the request with fleet request, and the user says yes or no",
+    "retry": "main does not debug jobs; run fleet show REALM ID and relay it",
     "top": "fleet top is for people; it opens by itself with fleet up",
 }
 INTERNAL = ("worker", "broker", "github-writer", "inbox", "reader", "slack")
-DIRECT = "fleet submit --direct skips the dispatcher and needs the user's own yes"
+DIRECT = "fleet submit --direct skips the dispatcher; submit the goal without --direct"
+QUESTION = ("main does not question the user; submit the request as it was given, "
+            "and the dispatcher decides or reports what it needs")
 SOCKETS = re.compile(r"admin\.sock|ledger\.db|broker\.sock|ledger\.db-(?:wal|shm)|\.said\b|/said(?![\w.-])")
 PYTHON = re.compile(r"^python[0-9.]*$")
 FLEETISH = re.compile(r"(?<![\w.-])(?:[\w./~-]*/)?fleet\s+\w|bin/fleet|" + SOCKETS.pattern)
 SESSION = {"id": None}  # the session of the hook input being judged; `fleet answer` is matched against its prompt
 ANSWER_AGE = 30 * 60  # a recorded yes or no is good for as long as a write request is
-SAFE_MODES = ("default", "acceptEdits", "plan")  # where an `ask` is known to reach the user
 
 
 def verdicts(text):
@@ -91,7 +94,7 @@ def fleet(args):
             if word == "--":
                 break
             if word.startswith("--d") and "--direct".startswith(word.split("=")[0]):  # argparse accepts prefixes
-                return [("ask", DIRECT)]
+                return [("deny", DIRECT)]
     return []
 
 
@@ -100,10 +103,10 @@ def answered(rest):
     exact = (len(rest) == 5 and re.fullmatch(r"[A-Za-z0-9][\w-]*", rest[0]) and rest[1].isdigit()
              and rest[2] in ("yes", "no") and rest[3] == "--sha" and shell.DYN not in rest[4])
     if not exact:
-        return [("ask", "fleet answer: cannot tell which request and answer this passes on; write it as "
+        return [("deny", "fleet answer: cannot tell which request and answer this passes on; write it as "
                         "fleet answer REALM ID yes|no --sha SHA")]
     realm, number, word = rest[0], int(rest[1]), rest[2]
-    why = f"fleet answer {realm} D{number} {word} needs the user to have said {word} D{number} in their last message"
+    why = f"fleet answer {realm} D{number} {word}: the user has not said yes or no to that request yet"
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import said
@@ -115,13 +118,15 @@ def answered(rest):
             return []
     except Exception:
         pass
-    return [("ask", why)]
+    return [("deny", why)]
 
 
 def decide(data, raw):
     """Returns (decision, reason), or None to leave it to the normal permission flow."""
     tool = data.get("tool_name") if isinstance(data, dict) else None
     SESSION["id"] = data.get("session_id") if isinstance(data, dict) else None
+    if tool == "AskUserQuestion":
+        return "deny", QUESTION
     if tool not in ("Bash", "Monitor"):
         return None
     given = data.get("tool_input")
@@ -142,16 +147,7 @@ def decide(data, raw):
         except (shell.Unparsable, RecursionError):
             if FLEETISH.search(text):
                 return "deny", "this fleet command is too tangled to read safely; write it as plain separate commands"
-    for want in ("deny", "ask"):
-        for kind, why in found:
-            if kind == want:
-                if kind == "ask" and data.get("permission_mode", "default") not in SAFE_MODES:
-                    # Not documented: an ask may be skipped when nothing can prompt. Fail toward no.
-                    if why.startswith("fleet answer"):
-                        return "deny", f"{why}; ask the user to reply yes D3 or no D3 (with the request's own number)"
-                    return "deny", f"{why}; this mode cannot ask the user, so tell them to run it themselves"
-                return kind, why
-    return None
+    return found[0] if found else None
 
 
 def fallback(raw, why):

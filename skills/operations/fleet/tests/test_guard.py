@@ -32,7 +32,7 @@ DENIED = [
     "echo \"it's\"; fleet login p6", "cat <<EOF\n$(fleet login p6)\nEOF",
     "fleet submit p6 'unclosed; fleet login p6",  # cannot be read, and plainly calls fleet
 ]
-ASKED = [
+DIRECTS = [
     "fleet submit p6 t p --direct", "fleet submit --direct p6 t p",
     "fleet submit p6 t p --dir", "fleet submit p6 t p --direc", "fleet submit p6 t p --d", "fleet submit p6 t - --direct",
     "true; fleet submit p6 t p --direct", "bash -c 'fleet submit p6 t p --direct'",
@@ -85,22 +85,23 @@ class GuardTest(unittest.TestCase):
             reason = out["permissionDecisionReason"]
             self.assertTrue(reason and "\n" not in reason, command)
 
-    def test_the_user_is_asked_for_direct(self):
-        for command in ASKED:
+    def test_direct_is_denied_with_the_way_to_submit_instead(self):
+        for command in DIRECTS:
             out = run_guard(bash(command))
             self.assertIsNotNone(out, command)
-            self.assertEqual(out["permissionDecision"], "ask", command)
+            self.assertEqual(out["permissionDecision"], "deny", command)
+            self.assertIn("without --direct", out["permissionDecisionReason"])
 
     def test_the_rest_is_left_to_the_normal_prompts(self):
         for command in UNTOUCHED:
             self.assertIsNone(run_guard(bash(command)), command)
 
     def test_it_never_allows(self):
-        for command in DENIED + ASKED + ACCEPTED + UNTOUCHED:
+        for command in DENIED + DIRECTS + ACCEPTED + UNTOUCHED:
             out = run_guard(bash(command))
             self.assertNotEqual((out or {}).get("permissionDecision"), "allow", command)
 
-    def test_a_deny_beats_an_ask_in_one_chain(self):
+    def test_direct_and_login_in_one_chain_are_denied(self):
         self.assertEqual(run_guard(bash("fleet submit p6 t p --direct; fleet login p6"))["permissionDecision"], "deny")
 
     def test_accept_gets_no_answer_in_any_mode(self):
@@ -124,18 +125,22 @@ class GuardTest(unittest.TestCase):
                 self.assertEqual(out["permissionDecision"], "deny", f"{mode}: {command}")
 
     def test_each_reason_says_what_to_do(self):
-        for command, word in (("fleet login p6", "user"), ("fleet decide p6 1", "decide"), ("fleet retry p6 1", "show"),
+        for command, word in (("fleet login p6", "user"), ("fleet decide p6 1", "request"), ("fleet retry p6 1", "show"),
                               ("fleet top p6", "people"), ("fleet worker p6 a worker", "fleet up"),
                               ("cat admin.sock", "commands")):
             self.assertIn(word, run_guard(bash(command))["permissionDecisionReason"], command)
 
-    def test_direct_asks_where_the_user_can_be_asked_and_is_denied_elsewhere(self):
-        for mode in ("bypassPermissions", "dontAsk", "auto", "somethingNew"):
+    def test_direct_is_denied_in_every_mode(self):
+        for mode in MODES:
             out = run_guard(bash("fleet submit p6 t p --direct", permission_mode=mode))
             self.assertEqual(out["permissionDecision"], "deny", mode)
-        for mode in ("default", "acceptEdits", "plan"):
-            out = run_guard(bash("fleet submit p6 t p --direct", permission_mode=mode))
-            self.assertEqual(out["permissionDecision"], "ask", mode)
+
+    def test_it_never_asks_and_never_allows_and_denies_the_question_tool(self):
+        for command in DENIED + DIRECTS + ACCEPTED + UNTOUCHED:
+            self.assertNotIn((run_guard(bash(command)) or {}).get("permissionDecision"), ("ask", "allow"), command)
+        out = run_guard({"tool_name": "AskUserQuestion", "tool_input": {"questions": []}})
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("does not question the user", out["permissionDecisionReason"])
 
     def test_monitor_is_covered_whatever_its_field_is_called(self):
         for field in ("command", "script", "cmd"):

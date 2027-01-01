@@ -1,4 +1,6 @@
+import curses
 import time
+from unittest import mock
 
 from .helpers import RealmCase
 
@@ -34,6 +36,43 @@ class TopTest(RealmCase):
         b.db.execute("INSERT INTO spend (ts, usd) VALUES (?, 3)", (time.time(),))
         lines = top.render(self.realm, top.snapshot(self.realm), 100)[0]
         self.assertIn("$3.00 per job finished today", lines[2][1])
+
+    def test_top_only_reads_and_binds_no_key_that_acts(self):
+        b = broker.Broker(self.realm)
+        self.addCleanup(b.db.close)
+        b.submit("goal", "p")
+        b.hello("worker1", "worker", 1)
+        b.claim("worker1", "worker")
+
+        def dump():
+            return [list(map(tuple, b.db.execute(f"SELECT * FROM {t}"))) for t in ("jobs", "events", "writes", "spend")]
+
+        before = dump()
+        top.render(self.realm, top.snapshot(self.realm, is_alive=lambda pid: True), 100)
+        self.assertEqual(dump(), before)
+        keys, calls = [], []
+
+        class Screen:
+            def getmaxyx(self):
+                return 30, 100
+
+            def getch(self):
+                return (keys or [ord("q")]).pop(0)
+
+            def __getattr__(self, name):
+                return lambda *a, **k: None
+
+        class Windows:
+            def focus(self, name):
+                calls.append(name)
+
+        keys[:] = [ord(c) for c in "sasasa"] + [curses.KEY_DOWN, curses.KEY_UP, 10, ord("q")]
+        with mock.patch.object(curses, "curs_set"), mock.patch.object(curses, "has_colors", return_value=False), \
+                mock.patch.object(curses, "use_default_colors"), \
+                mock.patch.object(curses, "init_pair"), mock.patch.object(curses, "color_pair", return_value=0):
+            top._screen(Screen(), self.realm, Windows(), 0)
+        self.assertEqual(dump(), before)  # no key submitted, accepted, retried, or decided anything
+        self.assertEqual(calls, ["worker1"])  # the only action is to go to a window
 
     def test_selected_job_stays_on_the_screen(self):
         lines = list(range(40))

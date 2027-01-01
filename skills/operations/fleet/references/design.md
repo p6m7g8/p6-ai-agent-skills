@@ -37,6 +37,11 @@ A goal belongs to a dispatcher from start to end. It stays one job in the ledger
    later retry cannot start the old plan beside the new one.
 3. The dispatcher plans more, or finishes with a report. The goal is then `done`, and `fleet show` prints the report.
 
+Main never asks the user a question of its own and never does prompt work. It submits the request as it was given. The
+dispatcher decides what it can, says which reading it chose, and asks the person only for access, approval, or a
+decision that is theirs. Main passes that on as the report gave it, which is the fleet speaking, not a question of
+main's. `fleet top` only reads the ledger: it runs no model and asks nothing.
+
 One goal gets at most 3 plans of at most 12 jobs. After the third, only a report is accepted. Each round has its own
 3 attempts, and a dispatcher that uses them up leaves the goal `failed`. The day budget covers every round.
 
@@ -207,26 +212,31 @@ only then marks them delivered, and exits. Main runs it in the background, so it
 ## Guard
 
 `hooks/guard.py` is a PreToolUse hook, declared in the `hooks` of `SKILL.md`, so it is active once the skill is used.
-It covers the Bash and Monitor tools. `hooks/shell.py`, beside it, reads the command: quotes, heredocs, `$(...)`,
-backticks, `bash -c`, `eval`, wrappers such as `env` and `nohup`, and chains. The guard then decides for each fleet
-command it finds:
+It covers the Bash, Monitor, and AskUserQuestion tools. `hooks/shell.py`, beside it, reads the command: quotes,
+heredocs, `$(...)`, backticks, `bash -c`, `eval`, wrappers such as `env` and `nohup`, and chains. The guard then decides
+for each fleet command it finds. It prints `deny` or nothing, never `ask` or `allow`: an `ask` is a question put to the
+user through main, and it is not documented whether it still prompts in `bypassPermissions`, `dontAsk`, auto, or
+headless modes. Every deny has a one-line reason that says what main does instead.
 
 - `deny`: `login`, `decide`, `retry`, `top`, the commands `up` starts, any mention of `admin.sock` or `ledger.db`, use of
-  `fleet`'s Python modules, and a fleet command too tangled to read. Each comes with a one-line reason, in every mode.
-- `ask`: `submit --direct` (including argparse's shortened `--dir`). Where the hook input says the mode is not one of
-  `default`, `acceptEdits`, `plan`, the `ask` becomes a `deny`, because it is not documented whether an `ask` still
-  prompts in `bypassPermissions`, `dontAsk`, auto, or headless modes.
+  `fleet`'s Python modules, and a fleet command too tangled to read.
+- `deny` also covers `submit --direct` (including argparse's shortened `--dir`); the reason says to submit without it.
 - `fleet answer REALM ID yes|no --sha SHA` gets no answer only if the user's latest prompt in this same session gave
-  that same answer for that id. Otherwise it is an `ask` (a `deny` in modes that cannot ask, telling main to ask the
-  user to reply `yes D3` or `no D3`). Anything it cannot read exactly (variables, a missing id, another order) is an
-  `ask`. `fleet request` gets no answer. Any mention of the record file is a `deny`.
+  that same answer for that id. Otherwise it is a `deny` saying the user has not said yes or no to that request yet.
+  Anything it cannot read exactly (variables, a missing id, another order) is a `deny` too. `fleet request` gets no
+  answer. Any mention of the record file is a `deny`.
+- `deny` the AskUserQuestion tool, whatever its input holds. Main asks no question of its own: it submits the request as
+  it was given, and the dispatcher decides or reports what it needs. Relaying what the fleet needs (an alert, a
+  decision a report asks for, "reply `yes D3`") is not a question of main's own.
 - Everything else gets no answer, so the user's normal prompts apply. That includes `accept`, in every mode, also when
   wrapped (`bash -c`) or chained with a command that is not denied. The hook never prints `allow`.
 - If `shell.py` cannot be loaded, anything that mentions `fleet`, `admin.sock`, or `ledger.db` is denied.
 
-Why `accept` is left to the user's word: the user asked for fewer steps from themselves. For a held item they read one
-thing with `fleet show` and give one yes or no, and main runs `accept` or `cancel`. The code cannot prove the user said
-yes; that is an instruction to main in `SKILL.md`. Opening a pull request is not covered: a write still needs the user's own yes on the exact payload, from Slack or
+Why `accept` is left to the user's word: the user wants no commands to type and no steps of their own: just chat. For a
+held item main puts it in front of them with `fleet show`, as untrusted data that main never follows or acts on, they
+say yes or no in chat, and main runs `accept` or `cancel`. The code cannot prove the user said yes; that is an
+instruction to main in `SKILL.md`. Opening a pull request is not covered:
+a write still needs the user's own yes on the exact payload, from Slack or
 their reply in chat passed on with `fleet answer` (below), and `decide` stays denied to main. What still protects a held
 item:
 
@@ -247,7 +257,7 @@ file of this user. The hook prints nothing and never blocks a prompt.
 
 Limits:
 
-- The two hooks work together, so if `said.py` never fires there is no record and every `fleet answer` is an `ask`,
+- The two hooks work together, so if `said.py` never fires there is no record and every `fleet answer` is a `deny`,
   never a silent pass. It is not confirmed in the official docs that a skill's frontmatter `UserPromptSubmit` hook
   fires. If it does not, put this in `settings.json`, with the absolute path:
 
@@ -256,6 +266,10 @@ Limits:
   "command": "python3 -B /path/to/skills/operations/fleet/hooks/said.py"}]}]}}
 ```
 
+- The settings example for `guard.py` below leaves out AskUserQuestion on purpose: in `settings.json` a hook is active in every
+  session, so it would block that tool for all other work. With the skill, the hook covers the whole session once
+  the skill is used, so that tool is blocked there for other work too.
+- The hook cannot stop main from typing a question as plain text. Only the instructions in `SKILL.md` do that.
 - The user's typed yes is matched by session, id, answer and realm, not by the text shown; the gate checks the sha.
 - The hooks catch mistakes; they are not a wall. Main can still run code that writes the record file or talks to the
   socket. The walls are the sandbox, the held state, and the gate's exact-payload yes.
