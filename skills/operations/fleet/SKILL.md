@@ -4,6 +4,12 @@ description: >-
   Run a small, sandboxed fleet of Claude Code sessions in iTerm2 on a Mac: a dispatcher splits a goal, workers do
   the jobs, and a checker on a different model tests each one. Use when asked to start, watch, stop, or give work to
   the fleet or swarm. macOS, iTerm2, and Claude Code only.
+hooks:
+  PreToolUse:
+    - matcher: "Bash|Monitor"
+      hooks:
+        - type: command
+          command: 'python3 -B "${CLAUDE_SKILL_DIR}/hooks/guard.py"'
 ---
 
 # Fleet
@@ -65,6 +71,12 @@ Do not:
 - split the work, pick lookups, or write job specs
 - do the work, or redo it
 - debug jobs: if one fails, show the user `fleet show REALM ID` and stop
+- run `fleet login`, `decide`, `retry`, or `top`, or the commands `up` starts (`worker`, `broker`,
+  `github-writer`, `inbox`, `reader`, `slack`), or reach the broker socket or ledger file some other way
+
+A hook in this file's header blocks those. It gives no answer for `fleet accept`, so the user's own permission settings
+apply, and it asks before `fleet submit --direct`. It catches mistakes; it is not a wall. The sandbox, the held state,
+and the exact-payload yes are the walls.
 
 ## Rules
 

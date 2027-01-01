@@ -175,6 +175,39 @@ only then marks them delivered, and exits. Main runs it in the background, so it
 - A planned job's own failure or progress is its dispatcher's to handle and is not alerted.
 - A write denied because its stored payload changed after approval is not alerted; only `written`, `unsure`, `expired`.
 
+## Guard
+
+`hooks/guard.py` is a PreToolUse hook, declared in the `hooks` of `SKILL.md`, so it is active once the skill is used.
+It covers the Bash and Monitor tools. `hooks/shell.py`, beside it, reads the command: quotes, heredocs, `$(...)`,
+backticks, `bash -c`, `eval`, wrappers such as `env` and `nohup`, and chains. The guard then decides for each fleet
+command it finds:
+
+- `deny`: `login`, `decide`, `retry`, `top`, the commands `up` starts, any mention of `admin.sock` or `ledger.db`, use of
+  `fleet`'s Python modules, and a fleet command too tangled to read. Each comes with a one-line reason, in every mode.
+- `ask`: `submit --direct` (including argparse's shortened `--dir`). Where the hook input says the mode is not one of
+  `default`, `acceptEdits`, `plan`, the `ask` becomes a `deny`, because it is not documented whether an `ask` still
+  prompts in `bypassPermissions`, `dontAsk`, auto, or headless modes.
+- Everything else gets no answer, so the user's normal prompts apply. That includes `accept`, in every mode, also when
+  wrapped (`bash -c`) or chained with a command that is not denied. The hook never prints `allow`.
+- If `shell.py` cannot be loaded, anything that mentions `fleet`, `admin.sock`, or `ledger.db` is denied.
+
+Limits:
+
+- It catches mistakes and is not a security wall. A shell script, an alias, a variable that holds `fleet`, or a program
+  that talks to the socket by itself gets past it. The walls are the sandbox, the held state, and the gate's exact-payload
+  yes.
+- Input it cannot parse is denied only if it mentions `fleet`, `admin.sock`, or `ledger.db`, so that unrelated commands
+  still run. A crash in the hook itself is handled the same way.
+- A hook that fails to start (for example a missing script) does not block anything. Not confirmed in the official docs.
+- Not confirmed in the docs: that `${CLAUDE_SKILL_DIR}` expands in a skill's hook command, the field that carries a
+  Monitor command (the hook reads every string in its input), and that the hook also covers subagents. If the
+  frontmatter hook does not fire, put the same entry in `settings.json`, with the absolute path to `hooks/guard.py`:
+
+```json
+{"hooks": {"PreToolUse": [{"matcher": "Bash|Monitor",
+  "hooks": [{"type": "command", "command": "python3 -B /path/to/skills/operations/fleet/hooks/guard.py"}]}]}}
+```
+
 ## Known limits
 
 - Both realms run as one macOS user. Code outside the sandbox could reach either realm's Keychain items.
