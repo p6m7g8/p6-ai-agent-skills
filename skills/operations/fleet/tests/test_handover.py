@@ -3,6 +3,7 @@ import os
 import subprocess
 import tarfile
 import unittest
+from unittest import mock
 
 from .helpers import RealmCase, SandboxCase
 
@@ -54,6 +55,13 @@ class RestoreTest(RealmCase):
         with self.assertRaises(handover.HandoverError):
             self.restore(entry("work", tarfile.SYMTYPE, out))
         self.assertEqual(os.listdir(self.outside), ["secret"])
+        self.assertEqual(list(self.tmp.glob("out[0-9]*")), [])
+
+    def test_file_limit_is_exact(self):
+        with mock.patch.object(handover, "MAX_FILES", 2):
+            self.restore(self.top, entry("work/a"))
+            with self.assertRaises(handover.HandoverError):
+                self.restore(self.top, entry("work/a"), entry("work/b"))
 
     def test_skips_folders_at_any_depth(self):
         dirs = [entry(f"work/{d}", tarfile.DIRTYPE) for d in ("a", "a/.git", ".git")]
@@ -77,6 +85,12 @@ class RestoreTest(RealmCase):
         for name, limit in (("work/f", 4), ("work/l", 999)):
             with self.assertRaises(handover.HandoverError):
                 handover.read(path, name, limit)
+        with self.assertRaises(handover.HandoverError):
+            handover.read(self.tmp / "none.tar", "work/f", 5)
+        with self.assertRaises(handover.HandoverError):
+            self.restore(entry("work/f"), entry("work/f"))
+        with self.assertRaises(handover.HandoverError):
+            handover.read(path, "work/f", 5)
 
 
 class SaveTest(SandboxCase):
