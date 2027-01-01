@@ -14,7 +14,8 @@ ROLES = ("dispatcher", "worker", "checker")
 KEYS = {"name", "color", "max_workers", "models", "job_budget_usd", "day_budget_usd", "repos", "domains",
         "github", "allow", "slack_user", "inputs", "gws_config", "research", "lookups", "atlassian"}
 INPUTS = ("gcal",)
-LOOKUPS = {"gcal": "gws_config", "gdrive": "gws_config", "jira": "atlassian", "confluence": "atlassian"}
+LOOKUPS = {"gcal": "gws_config", "gdrive": "gws_config", "jira": "atlassian", "confluence": "atlassian",
+           "hubspot": "", "rocketlane": "", "intercom": ""}  # source: the setting it needs, besides its token
 RESEARCH = ("off", "ask", "free")
 
 
@@ -106,7 +107,7 @@ def parse(raw: dict) -> Realm:
     if not set(lookups) <= set(LOOKUPS):
         raise ConfigError(f"lookups may only be {sorted(LOOKUPS)}")
     for name in lookups:
-        if not raw.get(LOOKUPS[name]):
+        if LOOKUPS[name] and not raw.get(LOOKUPS[name]):
             raise ConfigError(f"{name} lookups need {LOOKUPS[name]}, this realm's own login")
     atlassian = raw.get("atlassian", {})
     if atlassian and (set(atlassian) != {"cloud_id", "user"} or not CLOUD.match(str(atlassian["cloud_id"]))):

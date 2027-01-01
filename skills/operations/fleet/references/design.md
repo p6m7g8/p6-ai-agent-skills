@@ -87,8 +87,18 @@ A goal can need facts from a service such as a calendar. The dispatcher adds a `
 words. A script, not a model, runs that one search with the realm's own login and returns text. The jobs that need it
 get it as untrusted text in `.needs/ID/answer.md`, and no model ever holds the login. A lookup can only read.
 
-`lookups` in the realm config lists the sources allowed: `gcal`, `gdrive`, `jira`, and `confluence`. The default is
-none. Gmail is left out on purpose: reading mail has its own safety steps, which this fleet does not do.
+`lookups` in the realm config lists the sources allowed. The default is none.
+
+| Source | What it finds |
+| :- | :- |
+| `gcal`, `gdrive` | Events; file names and links, not contents |
+| `jira`, `confluence` | Issues; pages |
+| `hubspot` | Companies and deals, never contacts |
+| `rocketlane` | Projects |
+| `intercom` | Published help articles, never conversations, contacts, or companies |
+
+Airbase is left out because its API reference is not public. Gmail is left out on purpose: reading mail has its own
+safety steps, which this fleet does not do.
 
 ## Web research
 

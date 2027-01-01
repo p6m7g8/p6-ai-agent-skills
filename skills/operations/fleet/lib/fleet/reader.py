@@ -46,16 +46,23 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def atlassian(realm, product, path, **query):
-    """One GET with the realm's read only token. Tokens with scopes work only through this host."""
-    login = base64.b64encode(f"{realm.atlassian['user']}:{secret.read(realm, 'atlassian')}".encode()).decode()
-    url = f"https://api.atlassian.com/ex/{product}/{realm.atlassian['cloud_id']}{path}?{urllib.parse.urlencode(query)}"
-    req = urllib.request.Request(url, headers={"Authorization": f"Basic {login}", "Accept": "application/json"})
+def fetch(url, headers, body=None):
+    """One request that reads. Some services take a search as a POST."""
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url, data, headers={"Accept": "application/json", "Content-Type": "application/json",
+                                                     **headers})
     try:
         with urllib.request.build_opener(NoRedirect).open(req, timeout=30) as reply:
             return json.load(reply)
     except urllib.error.HTTPError as exc:
-        raise OSError(f"{product} said {exc.code}") from None
+        raise OSError(f"{urllib.parse.urlsplit(url).hostname} said {exc.code}") from None
+
+
+def atlassian(realm, product, path, **query):
+    """One GET with the realm's read only token. Tokens with scopes work only through this host."""
+    login = base64.b64encode(f"{realm.atlassian['user']}:{secret.read(realm, 'atlassian')}".encode()).decode()
+    url = f"https://api.atlassian.com/ex/{product}/{realm.atlassian['cloud_id']}{path}?{urllib.parse.urlencode(query)}"
+    return fetch(url, {"Authorization": f"Basic {login}"})
 
 
 def jira(realm, words, now, read=atlassian):
@@ -76,7 +83,42 @@ def confluence(realm, words, now, read=atlassian):
                          f"Path: {page.get('url', '')}", str(page.get("excerpt", ""))])
 
 
-SEARCHES = {"gcal": gcal, "gdrive": gdrive, "jira": jira, "confluence": confluence}
+HUBSPOT = {"companies": ("name", "domain"), "deals": ("dealname", "dealstage", "amount", "closedate")}
+
+
+def hubspot(realm, words, now, read=fetch, token=secret.read):
+    """Companies and deals. Never contacts: those are people's details, and few goals need them."""
+    login = {"Authorization": f"Bearer {token(realm, 'hubspot')}"}
+    for kind, fields in HUBSPOT.items():
+        found = read(f"https://api.hubapi.com/crm/objects/2026-09/{kind}/search", login,
+                     {"query": words, "limit": 25, "properties": list(fields)})
+        for item in found.get("results", []):
+            have = item.get("properties", {})
+            yield "\n".join([f"Kind: {kind}", *(f"{name}: {have.get(name) or ''}" for name in fields)])
+
+
+def rocketlane(realm, words, now, read=fetch, token=secret.read):
+    query = urllib.parse.urlencode({"projectName.cn": words, "pageSize": 50})
+    found = read(f"https://api.rocketlane.com/api/1.0/projects?{query}", {"api-key": token(realm, "rocketlane")})
+    for item in found.get("data", []):
+        yield "\n".join([f"Project: {item.get('projectName', '')}",
+                         f"Customer: {(item.get('customer') or {}).get('companyName', '')}",
+                         f"Status: {(item.get('status') or {}).get('label', '')}",
+                         f"Dates: {item.get('startDate', '')} to {item.get('dueDate', '')}"])
+
+
+def intercom(realm, words, now, read=fetch, token=secret.read):
+    """Published help articles only. Never conversations, contacts, or companies: those hold people's details."""
+    query = urllib.parse.urlencode({"phrase": words, "state": "published", "per_page": 25})
+    found = read(f"https://api.intercom.io/articles/search?{query}",
+                 {"Authorization": f"Bearer {token(realm, 'intercom')}"}).get("data") or {}
+    for item in found.get("articles", []):
+        yield "\n".join([f"Title: {item.get('title', '')}", f"Link: {item.get('url') or ''}",
+                         str(item.get("description") or "")])
+
+
+SEARCHES = {"gcal": gcal, "gdrive": gdrive, "jira": jira, "confluence": confluence, "hubspot": hubspot,
+            "rocketlane": rocketlane, "intercom": intercom}
 
 
 def answer(realm, prompt, now=None, searches=SEARCHES) -> str:

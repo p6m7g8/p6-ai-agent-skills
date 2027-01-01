@@ -72,6 +72,27 @@ class ReaderTest(RealmCase):
                                 'text ~ "a or project X" ORDER BY updated DESC',
                                 'type = page AND text ~ "a or project X"'])
 
+    def test_business_sources_ask_for_no_personal_details(self):
+        names = ["hubspot", "rocketlane", "intercom"]
+        realm, sent = config.parse({**RAW, "name": "alpha", "lookups": names}), []
+        replies = {"api.hubapi.com": {"results": [{"properties": {"name": "Acme", "dealname": None}}]},
+                   "api.rocketlane.com": {"data": [{"projectName": "P", "customer": None, "status": {"label": "On"}}]},
+                   "api.intercom.io": {"data": {"articles": [{"title": "How", "url": None, "description": None}]}}}
+
+        def read(url, headers, body=None):
+            sent.append(url)
+            return replies[url.split("/")[2]]
+
+        for name in names:
+            search = {name: lambda r, w, now, name=name: reader.SEARCHES[name](r, w, now, read, lambda *a: "t")}
+            text = reader.answer(realm, json.dumps({"source": name, "words": "x"}), searches=search)
+            self.assertRegex(text, "^[12] results")
+        self.assertEqual(len(sent), 4)
+        for url in sent:
+            self.assertNotRegex(url, "contacts|conversations|users|leads|/companies/[0-9]")
+        nothing = list(reader.intercom(realm, "x", None, lambda *a: {"data": []}, lambda *a: "t"))
+        self.assertEqual(nothing, [])
+
     def test_login_is_not_sent_on_to_another_host(self):
         self.assertIsNone(reader.NoRedirect().redirect_request(None, None, 302, "", {}, "https://elsewhere.test"))
 
