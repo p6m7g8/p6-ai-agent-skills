@@ -45,6 +45,11 @@ Cancelling a goal also cancels all its open jobs and their checks. A cancelled g
 A dispatcher never sees a lookup answer that a person did not accept. After its first round it has read results, which
 may be private or written by strangers, so its web questions are then `held` even when `research` is `free`.
 
+The dispatcher's window shows job control, not the model's transcript (`lib/fleet/board.py`). It prints a header for
+each goal (round, and the jobs that came back), then only a quiet `thinking` line with the time and step count, never
+the reply or tool inputs. When the round ends it reads what the broker accepted from the ledger: the new jobs with their
+real ids, states, and needs, or the report, or why the plan was refused.
+
 ## Epics
 
 An epic is one larger goal with its own dispatcher, workers, and checkers. They take only that epic's jobs, and nobody

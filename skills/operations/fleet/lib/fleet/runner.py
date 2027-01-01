@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import broker, change, handover, sandbox, secret
+from . import board, broker, change, handover, sandbox, secret
 from .handover import clean, quiet_git
 
 ROLES = Path(__file__).resolve().parents[2] / "roles"
@@ -166,10 +166,13 @@ def run_claude(realm, job, box, ask, token):
                 proc.stdin.write(prompt_for(realm, job, ask))
                 proc.stdin.close()
                 final = {}
+                feed = board.Thinking() if job["kind"] == "plan" else show
                 for line in proc.stdout:
-                    final = show(line) or final
+                    final = feed(line) or final
                 proc.stdout.close()
                 proc.wait()
+                if job["kind"] == "plan":
+                    board.say(feed.summary())
         finally:
             timer.cancel()
             stop()
@@ -186,7 +189,10 @@ def step(realm, name, role, ask, token, wait=30, run=run_claude, save=handover.s
     job = ask("claim", worker=name, role=role, wait=wait, epic=epic)
     if not job:
         return None
-    print(f"\n=== #{job['id']} {clean(job['title'])}  ({job['model']}, attempt {job['attempt']})", flush=True)
+    plan = job["kind"] == "plan"
+    before = board.safely(board.opened, realm, job) if plan else None
+    if not plan:
+        print(f"\n=== #{job['id']} {clean(job['title'])}  ({job['model']}, attempt {job['attempt']})", flush=True)
     try:
         box = sandbox.prepare(realm, job["id"], job["attempt"])
         with beating(ask, job):
@@ -206,7 +212,10 @@ def step(realm, name, role, ask, token, wait=30, run=run_claude, save=handover.s
     try:
         state = ask("finish", job_id=job["id"], lease=job["lease"], ok=ok, result=result, cost=cost, session=session,
                     writes=writes)
-        print(f"=== #{job['id']} {state}  ${cost:.2f}", flush=True)
+        if plan:
+            board.safely(board.closed, realm, job, before or set(), cost)
+        else:
+            print(f"=== #{job['id']} {state}  ${cost:.2f}", flush=True)
     except broker.Refused as exc:
         print(f"=== #{job['id']} dropped: {clean(str(exc))}", flush=True)
     return job
