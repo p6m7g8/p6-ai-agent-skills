@@ -13,8 +13,10 @@ const ANCHOR = "(allow process-info* (target same-sandbox))";
 const DENY = [
   "(deny process-info*)",
   '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
-  '(deny mach-lookup (global-name "com.apple.SecurityServer"))',
 ].join("");
+// The stock profile allows the Keychain services late on, and the last matching rule wins, so these go at the end.
+const LAST = '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))';
+const KEYCHAIN = '(allow mach-lookup (global-name "com.apple.SecurityServer"))';
 
 function stop(message) {
   console.error(`fleet sandbox: ${message}`);
@@ -30,9 +32,12 @@ await SandboxManager.initialize(config);
 const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
 const wrapped = await SandboxManager.wrapWithSandbox(argv.map(quote).join(" "));
 // If a new runtime version changes its profile, refuse to run rather than run without the denials.
-if (wrapped.split(ANCHOR).length !== 2) stop("sandbox profile changed; extra denials cannot be added");
+for (const line of [ANCHOR, KEYCHAIN]) {
+  if (wrapped.split(line).length !== 2) stop("sandbox profile changed; extra denials cannot be added");
+}
+const hardened = wrapped.replace(ANCHOR, DENY + ANCHOR).replace(KEYCHAIN, LAST);
 
-const child = spawn("/bin/bash", ["-c", wrapped.replace(ANCHOR, DENY + ANCHOR)], { stdio: "inherit", detached: true });
+const child = spawn("/bin/bash", ["-c", hardened], { stdio: "inherit", detached: true });
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(signal, () => {
     try {
