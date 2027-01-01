@@ -1,5 +1,7 @@
-// Runs one command inside the sandbox runtime, with three extra denials on macOS:
-// other processes' arguments and environment, the process table, and the Keychain service.
+// Runs one command inside the sandbox runtime, with extra denials on macOS: other processes' arguments and
+// environment, the process table, the Keychain services, and ways for two realms to pass notes.
+// Not covered: System V shared memory and message queues. macOS offers no rule that blocks them, so two
+// workers that are both already hostile, one in each realm, can pass notes that way.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -14,9 +16,18 @@ const DENY = [
   "(deny process-info*)",
   '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
 ].join("");
-// The stock profile allows the Keychain services late on, and the last matching rule wins, so these go at the end.
-const LAST = '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))';
-const KEYCHAIN = '(allow mach-lookup (global-name "com.apple.SecurityServer"))';
+// The last matching rule wins, so each denial takes the place of the stock line that would undo it.
+// The Keychain line comes after the other service names, so it is where every service is denied.
+const SWAPS = [
+  [ANCHOR, DENY + ANCHOR],
+  [
+    '(allow mach-lookup (global-name "com.apple.SecurityServer"))',
+    '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc")' +
+      ' (global-name "com.apple.system.notification_center")' +
+      ' (global-name "com.apple.distributed_notifications@Uv3"))',
+  ],
+  ["(allow ipc-posix-shm)", "(deny ipc-posix-shm)"],
+];
 
 function stop(message) {
   console.error(`fleet sandbox: ${message}`);
@@ -30,14 +41,24 @@ if (!config.filesystem?.denyRead?.length) stop("profile denies no reads");
 
 await SandboxManager.initialize(config);
 const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
-const wrapped = await SandboxManager.wrapWithSandbox(argv.map(quote).join(" "));
+// The last act inside the sandbox is to kill all that is left in it, and that includes this shell. The exit code
+// goes out first on a pipe the command never holds. No code on the pipe means the run failed.
+const LAST_ACT = '"$@" 3>&-; echo $? >&3; kill -9 -1';
+const wrapped = await SandboxManager.wrapWithSandbox(
+  ["/bin/bash", "-c", LAST_ACT, "fleet", ...argv].map(quote).join(" "),
+);
 // If a new runtime version changes its profile, refuse to run rather than run without the denials.
-for (const line of [ANCHOR, KEYCHAIN]) {
-  if (wrapped.split(line).length !== 2) stop("sandbox profile changed; extra denials cannot be added");
-}
-const hardened = wrapped.replace(ANCHOR, DENY + ANCHOR).replace(KEYCHAIN, LAST);
+const hardened = SWAPS.reduce((text, [stock, ours]) => {
+  if (text.split(stock).length !== 2) stop("sandbox profile changed; extra denials cannot be added");
+  return text.replace(stock, ours);
+}, wrapped);
 
-const child = spawn("/bin/bash", ["-c", hardened], { stdio: "inherit", detached: true });
+const child = spawn("/bin/bash", ["-c", hardened], {
+  stdio: ["inherit", "inherit", "inherit", "pipe"],
+  detached: true,
+});
+let code = "";
+child.stdio[3].on("data", (part) => (code += part));
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(signal, () => {
     try {
@@ -47,7 +68,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     }
   });
 }
-child.on("exit", async (code) => {
+child.on("close", async () => {
   await SandboxManager.reset();
-  process.exit(code ?? 1);
+  process.exit(/^\d+\n$/.test(code) ? Number(code) : 1);
 });

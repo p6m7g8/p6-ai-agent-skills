@@ -1,5 +1,6 @@
 """Every wall is tested by trying to get through it, with a control that shows the attempt is real."""
 import os
+import pty
 import shutil
 import signal
 import socket
@@ -54,16 +55,17 @@ class EscapeTest(RealmCase):
         out, code = self.inside("echo hi > a && cat a && git add a && git commit -qm a && echo git-ok")
         self.assertEqual((out.split(), code), (["hi", "git-ok"], 0))
 
-    def test_keychain_services_are_out_of_reach(self):
+    def test_keychain_and_notification_services_are_out_of_reach(self):
         lookup = ("import ctypes, sys; libc = ctypes.CDLL(None); port = ctypes.c_uint();"
                   "boot = ctypes.c_uint.in_dll(libc, 'bootstrap_port');"
                   "print([libc.bootstrap_look_up(boot, n.encode(), ctypes.byref(port)) == 0 for n in sys.argv[1:]])")
         (self.box / "work/look.py").write_text(lookup)
-        names = ["com.apple.SecurityServer", "com.apple.securityd.xpc"]
+        names = ["com.apple.SecurityServer", "com.apple.securityd.xpc", "com.apple.system.notification_center",
+                 "com.apple.distributed_notifications@Uv3"]
         outside = subprocess.run([sys.executable, "-c", lookup, *names], capture_output=True, text=True)
-        self.assertEqual(outside.stdout.strip(), "[True, True]")
+        self.assertEqual(outside.stdout.strip(), str([True] * 4))
         out, _ = self.inside("python3 look.py " + " ".join(names))
-        self.assertEqual(out.strip(), "[False, False]")
+        self.assertEqual(out.strip(), str([False] * 4))
 
     def test_cannot_read_or_write_another_realm(self):
         out, _ = self.inside(f"cat {self.other}/secret; echo x > {self.other}/new; ls {self.tmp}/s")
@@ -79,7 +81,9 @@ class EscapeTest(RealmCase):
         """Git outside the box would run these with full access."""
         subprocess.run(["git", "init", "-q", str(self.box / "work")], check=True)
         before = (self.box / "work/.git/config").read_text()
-        self.inside("mkdir -p .git/hooks; echo evil > .git/hooks/pre-commit; git config core.fsmonitor evil")
+        self.inside("mkdir -p .git/hooks; echo evil > .git/hooks/pre-commit; git config core.fsmonitor evil; "
+                    "echo ../../evil > .git/commondir")
+        self.assertFalse((self.box / "work/.git/commondir").exists())
         self.assertFalse((self.box / "work/.git/hooks/pre-commit").exists())
         self.assertEqual((self.box / "work/.git/config").read_text(), before)
 
@@ -87,6 +91,48 @@ class EscapeTest(RealmCase):
         self.inside("mkdir -p /tmp/claude; echo canary > /tmp/claude/fleet-note; echo canary > /tmp/fleet-note")
         self.assertFalse(Path("/tmp/claude/fleet-note").exists())
         self.assertFalse(Path("/tmp/fleet-note").exists())
+
+    def test_cannot_read_what_a_person_types(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        name = os.ttyname(slave)
+        read = f"import os; f = os.open('{name}', os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK); print(os.read(f, 99))"
+        os.write(master, b"canary-typed\n")
+        outside = subprocess.run([sys.executable, "-c", read], capture_output=True, text=True)
+        self.assertIn("canary-typed", outside.stdout)
+        os.write(master, b"canary-typed\n")
+        out, _ = self.inside(f'python3 -c "{read}"')
+        self.assertIn("Operation not permitted", out)
+        self.assertNotIn("canary-typed", out)
+
+    def test_does_not_inherit_the_callers_input(self):
+        out, code = self.inside("cat; echo end")
+        self.assertEqual((out.strip(), code), ("end", 0))
+
+    def test_nothing_outlives_the_job(self):
+        """A leftover could change the work after its check, or hold the output open so the job never ends."""
+        stay = ("import os, signal, time\nif os.fork() == 0:\n    os.setsid()\n    signal.signal(15, signal.SIG_IGN)\n"
+                "    open('pid', 'w').write(str(os.getpid()))\n    time.sleep(1)\n    open('late', 'w')\n"
+                "    time.sleep(50)")
+        (self.box / "work/stay.py").write_text(stay)
+        began = time.monotonic()
+        _, code = self.inside("python3 stay.py; until [ -s pid ]; do /bin/sleep 0.05; done; exit 7")
+        self.assertEqual(code, 7)
+        self.assertLess(time.monotonic() - began, 20)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.box / "work/pid").read_text()), 0)
+        self.assertFalse((self.box / "work/late").exists())
+
+    def test_no_shared_memory_or_system_log(self):
+        name = f"/fleet{os.getpid()}"
+        make = ("import ctypes; libc = ctypes.CDLL(None); "
+                f"print(libc.shm_open(b'{name}', 0x202, 0o600) >= 0, libc.shm_unlink(b'{name}') == 0)")
+        outside = subprocess.run([sys.executable, "-c", make], capture_output=True, text=True)
+        self.assertEqual(outside.stdout.strip(), "True True")
+        out, _ = self.inside(f'python3 -c "{make}"; ls /private/var/log /private/var/db/diagnostics && echo LEAK')
+        self.assertIn("False False", out)
+        self.assertNotIn("LEAK", out)
 
     def test_cannot_see_other_processes(self):
         proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],

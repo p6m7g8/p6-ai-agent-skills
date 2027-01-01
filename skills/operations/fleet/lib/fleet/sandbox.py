@@ -7,8 +7,10 @@ from pathlib import Path
 
 SRT = Path(__file__).resolve().parents[2] / "srt"
 CLAUDE_HOSTS = ("api.anthropic.com", "claude.ai", "platform.claude.com")
-# Places every user process can reach. Shared temp folders would let two realms pass notes.
-HIDDEN = ("/Users", "/Volumes", "/private/tmp", "/private/var/folders", "/private/var/tmp", "/Library/Keychains")
+# Places every user process can reach. Shared temp folders and the system log would let two realms pass
+# notes, and reading a terminal device takes what the person types there.
+HIDDEN = ("/Users", "/Volumes", "/private/tmp", "/private/var/folders", "/private/var/tmp", "/Library/Keychains",
+          "/private/var/log", "/private/var/db/diagnostics", "/private/var/db/uuidtext", "/dev/ttys*")
 NO_WRITE = ("/private/tmp/claude", "/tmp/claude")
 DENIED_TOOLS = "SendMessage,ListAgents,WebFetch,WebSearch,CronCreate,ScheduleWakeup,RemoteTrigger"
 
@@ -35,7 +37,7 @@ def profile(realm, box: Path) -> dict:
     return {
         "network": {"allowedDomains": [*CLAUDE_HOSTS, *realm.domains], "deniedDomains": [], "strictAllowlist": True},
         "filesystem": {"denyRead": list(HIDDEN), "allowRead": [str(box)], "allowWrite": [str(box)],
-                       "denyWrite": list(NO_WRITE)},
+                       "denyWrite": [*NO_WRITE, str(box / "work/.git/commondir")]},
         "allowAppleEvents": False,
     }
 
@@ -78,8 +80,8 @@ def command(realm, box: Path, argv: list) -> list:
 
 
 def popen(realm, box: Path, argv: list, token: str = "", **more) -> subprocess.Popen:
-    env = environment(box, token)
-    return subprocess.Popen(command(realm, box, argv), cwd=box / "work", env=env, **more)
+    more.setdefault("stdin", subprocess.DEVNULL)
+    return subprocess.Popen(command(realm, box, argv), cwd=box / "work", env=environment(box, token), **more)
 
 
 def claude_argv(model: str, budget: float, system: str) -> list:
