@@ -14,8 +14,9 @@ ROLES = ("dispatcher", "worker", "checker")
 KEYS = {"name", "color", "max_workers", "models", "job_budget_usd", "day_budget_usd", "repos", "domains",
         "github", "allow", "slack_user", "inputs", "gws_config", "research", "lookups", "atlassian"}
 INPUTS = ("gcal",)
-LOOKUPS = {"gcal": "gws_config", "gdrive": "gws_config", "jira": "atlassian", "confluence": "atlassian",
-           "hubspot": "", "rocketlane": "", "intercom": ""}  # source: the setting it needs, besides its token
+# Each source, and the setting it needs besides its token.
+LOOKUPS = {"gmail": "gws_config", "gcal": "gws_config", "gdrive": "gws_config", "jira": "atlassian",
+           "confluence": "atlassian", "hubspot": "", "rocketlane": "", "intercom": ""}
 RESEARCH = ("off", "ask", "free")
 
 
@@ -110,7 +111,8 @@ def parse(raw: dict) -> Realm:
         if LOOKUPS[name] and not raw.get(LOOKUPS[name]):
             raise ConfigError(f"{name} lookups need {LOOKUPS[name]}, this realm's own login")
     atlassian = raw.get("atlassian", {})
-    if atlassian and (set(atlassian) != {"cloud_id", "user"} or not CLOUD.match(str(atlassian["cloud_id"]))):
+    if atlassian and not (isinstance(atlassian, dict) and set(atlassian) == {"cloud_id", "user"}
+                          and CLOUD.match(str(atlassian["cloud_id"])) and "@" in str(atlassian["user"])):
         raise ConfigError("atlassian takes exactly cloud_id, a UUID, and user, an email address")
     return Realm(name, color, dict(models), workers, float(budgets[0]), float(budgets[1]), repos, domains,
                  dict(github), allow, user, inputs, str(Path(gws).expanduser()) if gws else "",

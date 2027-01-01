@@ -94,14 +94,18 @@ with `fleet show` and runs `fleet accept`. Until then no model sees it. `fleet c
 
 | Source | What it finds |
 | :- | :- |
+| `gmail` | The 10 newest matches, as plain text |
 | `gcal`, `gdrive` | Events; file names and links, not contents |
 | `jira`, `confluence` | Issues; pages |
 | `hubspot` | Companies and deals, never contacts |
 | `rocketlane` | Projects |
 | `intercom` | Published help articles, never conversations, contacts, or companies |
 
-Airbase is left out because its API reference is not public. Gmail is left out on purpose: reading mail has its own
-safety steps, which this fleet does not do.
+Airbase is left out because its API reference is not public.
+
+Before each mail search, every draft is saved as a raw `.eml` file in a new folder under `~/.gmail-snapshots/`, and each
+matching message is saved there before it is read. If one save fails, the lookup fails. The fleet never deletes these
+folders, and `lib/fleet/mail.py` can only list and get: it has no way to send, draft, label, or delete.
 
 ## Web research
 

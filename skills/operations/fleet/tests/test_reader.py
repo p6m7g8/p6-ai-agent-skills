@@ -1,4 +1,5 @@
 import json
+from unittest import mock
 
 from .helpers import RAW, RealmCase
 
@@ -55,6 +56,19 @@ class ReaderTest(RealmCase):
         self.step()
         self.b.cancel(2)
         self.assertEqual(self.b.job(3)["state"], "cancelled")
+
+    def test_waiting_answers_leave_room_for_items_from_outside(self):
+        self.start()
+        self.plan(plan())
+        self.step()
+        with mock.patch.object(broker, "MAX_HELD", 1):
+            self.assertTrue(self.b.offer("gcal", {"id": "a", "title": "t", "body": "b"}))
+
+    def test_bad_atlassian_settings_are_refused(self):
+        uuid = "0" * 8 + "-0000-0000-0000-" + "0" * 12
+        for bad in (["cloud_id", "user"], {"cloud_id": uuid, "user": "nobody"}, {"cloud_id": uuid}):
+            with self.assertRaises(config.ConfigError):
+                config.parse({**RAW, "atlassian": bad})
 
     def test_only_ever_lists(self):
         self.start()

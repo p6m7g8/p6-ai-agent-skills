@@ -8,7 +8,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from . import broker, runner, secret
+from . import broker, mail, runner, secret
 from .handover import clean
 from .inbox import gws
 
@@ -117,8 +117,12 @@ def intercom(realm, words, now, read=fetch, token=secret.read):
                          str(item.get("description") or "")])
 
 
-SEARCHES = {"gcal": gcal, "gdrive": gdrive, "jira": jira, "confluence": confluence, "hubspot": hubspot,
-            "rocketlane": rocketlane, "intercom": intercom}
+def gmail(realm, words, now, read=gws):
+    return mail.gmail(realm, words, now, read)
+
+
+SEARCHES = {"gmail": gmail, "gcal": gcal, "gdrive": gdrive, "jira": jira, "confluence": confluence,
+            "hubspot": hubspot, "rocketlane": rocketlane, "intercom": intercom}
 
 
 def answer(realm, prompt, now=None, searches=SEARCHES) -> str:
