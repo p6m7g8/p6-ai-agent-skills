@@ -121,15 +121,22 @@ class FlowTest(RealmCase):
         self.b.submit("t", "p")
         job = self.b.claim("w", "worker")
         box = self.realm.state / "box"
-        box.parent.mkdir(parents=True, exist_ok=True)
+        box.mkdir(parents=True)
+        seen = []
 
         def fake(realm, box, argv, token, web, **how):
+            seen.extend(argv)
             return subprocess.Popen(["cat"], **how)
 
         with mock.patch.object(runner.sandbox, "popen", fake), \
-                mock.patch.object(runner.sandbox, "claude_argv", lambda *a: []):
+                mock.patch.object(runner.sandbox.shutil, "which", lambda name: "/bin/echo"):
             ok, _, cost, _ = runner.run_claude(self.realm, job, box, self.ask, "")
         self.assertEqual((ok, cost), (False, self.realm.job_budget_usd))
+        # The role text reaches Claude in a file, never on the command line.
+        self.assertEqual(seen[seen.index("--append-system-prompt-file") + 1], str(box / "role.md"))
+        role = (runner.ROLES / "worker.md").read_text()
+        self.assertEqual((box / "role.md").read_text(), role)
+        self.assertFalse(any(role in part for part in seen))
 
     def test_model_output_cannot_drive_the_terminal(self):
         out = []
