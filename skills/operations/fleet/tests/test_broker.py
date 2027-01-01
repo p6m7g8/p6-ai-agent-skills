@@ -1,0 +1,141 @@
+import json
+import sqlite3
+import threading
+import time
+
+from .helpers import RealmCase
+
+from fleet import broker, ledger
+
+
+class BrokerTest(RealmCase):
+    def setUp(self):
+        super().setUp()
+        self.b = broker.Broker(self.realm)
+        self.addCleanup(self.b.db.close)
+
+    def run_one(self, role, result="ok", ok=True, cost=0.1):
+        job = self.b.claim("t", role)
+        self.assertIsNotNone(job)
+        self.b.finish(job["id"], job["lease"], ok, result, cost)
+        return job
+
+    def state(self, job_id):
+        return self.b.job(job_id)["state"]
+
+    def test_work_is_done_only_after_a_check_passes(self):
+        one = self.b.submit("t", "p")
+        self.run_one("worker")
+        self.assertEqual(self.state(one), "checking")
+        check = self.run_one("checker", 'Looks right. {"verdict": "pass"}')
+        self.assertEqual(self.state(one), "done")
+        self.assertNotEqual(self.b.job(one)["model"], self.b.job(check["id"])["model"])
+
+    def test_failed_check_sends_the_reason_back(self):
+        one = self.b.submit("t", "p")
+        self.run_one("worker")
+        self.run_one("checker", '{"verdict": "fail", "reason": "no tests"}')
+        self.assertEqual(self.state(one), "queued")
+        self.assertIn("no tests", self.b.job(one)["feedback"])
+
+    def test_gives_up_after_three_attempts(self):
+        one = self.b.submit("t", "p")
+        for _ in range(3):
+            self.run_one("worker", "boom", ok=False)
+        self.assertEqual(self.state(one), "failed")
+
+    def test_unreadable_verdict_never_passes(self):
+        one = self.b.submit("t", "p")
+        self.run_one("worker")
+        for _ in range(3):
+            self.run_one("checker", "all good!")
+        self.assertEqual(self.state(one), "review")
+
+    def test_two_claimers_never_share_a_job(self):
+        for n in range(20):
+            self.b.submit(f"t{n}", "p")
+        got = []
+        def work():
+            while job := self.b.claim("t", "worker"):
+                got.append(job["id"])
+        threads = [threading.Thread(target=work) for _ in range(8)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(sorted(got), list(range(1, 21)))
+
+    def test_claim_wakes_when_work_arrives(self):
+        threading.Timer(0.3, self.b.submit, ("t", "p")).start()
+        began = time.monotonic()
+        self.assertIsNotNone(self.b.claim("t", "worker", wait=10))
+        self.assertLess(time.monotonic() - began, 2)
+
+    def test_restart_keeps_jobs_and_old_lease_still_works(self):
+        self.b.submit("t", "p")
+        job = self.b.claim("t", "worker")
+        again = broker.Broker(self.realm)
+        self.addCleanup(again.db.close)
+        self.assertIsNone(again.claim("other", "worker"))
+        self.assertEqual(again.finish(job["id"], job["lease"], True), "checking")
+
+    def test_silent_runner_loses_its_job_and_its_late_answer(self):
+        self.b.submit("t", "p")
+        old = self.b.claim("t", "worker")
+        self.assertEqual(self.b.reap(time.time() + 500), 1)
+        new = self.b.claim("t2", "worker")
+        self.assertEqual(new["id"], old["id"])
+        with self.assertRaises(broker.Refused):
+            self.b.finish(old["id"], old["lease"], True)
+
+    def test_job_that_may_have_written_is_never_rerun(self):
+        one = self.b.submit("t", "p")
+        self.b.claim("t", "worker")
+        self.b.db.execute("UPDATE jobs SET wrote = 1")
+        self.b.reap(time.time() + 500)
+        self.assertEqual(self.state(one), "review")
+
+    def test_plan_makes_ordered_jobs(self):
+        self.b.submit("t", "p", kind="plan")
+        steps = [{"title": "a", "prompt": "a"}, {"title": "b", "prompt": "b", "needs": [0]}]
+        self.run_one("dispatcher", json.dumps({"jobs": steps}))
+        first = self.b.claim("t", "worker")
+        self.assertEqual(first["title"], "a")
+        self.assertIsNone(self.b.claim("t", "worker"))
+        self.b.finish(first["id"], first["lease"], True)
+        self.run_one("checker", '{"verdict": "pass"}')
+        self.assertEqual(self.b.claim("t", "worker")["title"], "b")
+
+    def test_oversized_or_circular_plans_are_refused(self):
+        for steps in ([{"title": "a", "prompt": "a"}] * 13, [{"title": "a", "prompt": "a", "needs": [0]}], []):
+            one = self.b.submit("t", "p", kind="plan")
+            for _ in range(3):
+                self.run_one("dispatcher", json.dumps({"jobs": steps}))
+            self.assertEqual(self.state(one), "failed")
+        self.assertIsNone(self.b.claim("t", "worker"))
+
+    def test_day_budget_stops_new_work(self):
+        self.b.submit("a", "p")
+        self.b.submit("b", "p")
+        self.run_one("worker", cost=self.realm.day_budget_usd)
+        self.assertIsNone(self.b.claim("t", "worker"))
+
+    def test_cancelled_parent_stays_cancelled(self):
+        one = self.b.submit("t", "p")
+        self.run_one("worker")
+        self.b.cancel(one)
+        self.run_one("checker", '{"verdict": "fail"}')
+        self.assertEqual(self.state(one), "cancelled")
+
+    def test_socket_is_private_and_limited(self):
+        with broker.Server(self.realm.socket, self.b, {"job"}) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.assertEqual(self.realm.socket.stat().st_mode & 0o077, 0)
+            for op in ("submit", "claim", "_add", "db"):
+                with self.assertRaises(broker.Refused):
+                    broker.call(self.realm.socket, op)
+            server.shutdown()
+
+    def test_viewer_cannot_write(self):
+        view = ledger.read_only(self.realm.db)
+        self.addCleanup(view.close)
+        with self.assertRaises(sqlite3.OperationalError):
+            view.execute("DELETE FROM jobs")
