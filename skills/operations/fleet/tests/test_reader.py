@@ -64,6 +64,10 @@ class ReaderTest(RealmCase):
         with mock.patch.object(broker, "MAX_HELD", 1):
             self.assertTrue(self.b.offer("gcal", {"id": "a", "title": "t", "body": "b"}))
 
+    def test_lookups_leave_the_realm_its_name(self):
+        self.start()
+        self.assertEqual(self.realm.name, "alpha")
+
     def test_bad_atlassian_settings_are_refused(self):
         uuid = "0" * 8 + "-0000-0000-0000-" + "0" * 12
         for bad in (["cloud_id", "user"], {"cloud_id": uuid, "user": "nobody"}, {"cloud_id": uuid}):

@@ -50,6 +50,25 @@ def start_broker(realm):
     raise SystemExit(f"the broker did not start; see {realm.state}/broker.log")
 
 
+def wait_gone(realm, seconds=20):
+    """Wait until the broker and its helpers let go of their locks.
+
+    Until then the old broker still answers, so a quick `up` would start no new one. An old helper would keep its old
+    settings.
+    """
+    end = time.monotonic() + seconds
+    for path in sorted(realm.state.glob("*.lock")):
+        with open(path, "a", encoding="utf-8") as hold:
+            while True:
+                try:
+                    fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > end:
+                        raise SystemExit(f"fleet: {path.stem} has not stopped yet; try again in a moment") from None
+                    time.sleep(0.1)
+
+
 def background(realm, name):
     """Start a helper that needs no window. If one is already running, the new one ends at once; see only_one."""
     with open(realm.state / f"{name}.log", "a", encoding="utf-8") as log:
@@ -115,6 +134,7 @@ def down(realm, args):
         return
     if running(realm):
         broker.call(realm.socket, "quit")
+        wait_gone(realm)
     print(f"{realm.name} is down. Queued jobs are kept.")
 
 
