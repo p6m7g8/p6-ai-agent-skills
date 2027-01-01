@@ -1,0 +1,12 @@
+#!/usr/bin/env -S python3 -B
+"""Entry point for the fleet command."""
+import sys
+from pathlib import Path
+
+if sys.version_info < (3, 11):
+    sys.exit("fleet needs Python 3.11 or newer")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from fleet.cli import main  # noqa: E402
+
+main()

@@ -31,12 +31,21 @@ def connect(path: Path) -> sqlite3.Connection:
 
 
 def read_only(path: Path) -> sqlite3.Connection:
+    if not path.exists():
+        raise FileNotFoundError(f"no ledger at {path}")
     db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, isolation_level=None)
     db.row_factory = sqlite3.Row
     return db
 
 
-def spent_today(db: sqlite3.Connection) -> float:
+def midnight() -> float:
     now = time.localtime()
-    midnight = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 0, 0, 0, 0, 0, -1))
-    return db.execute("SELECT COALESCE(SUM(usd), 0) FROM spend WHERE ts >= ?", (midnight,)).fetchone()[0]
+    return time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+def spent_today(db: sqlite3.Connection) -> float:
+    return db.execute("SELECT COALESCE(SUM(usd), 0) FROM spend WHERE ts >= ?", (midnight(),)).fetchone()[0]
+
+
+def done_today(db: sqlite3.Connection) -> int:
+    return db.execute("SELECT COUNT(*) FROM jobs WHERE state = 'done' AND finished >= ?", (midnight(),)).fetchone()[0]
