@@ -107,9 +107,9 @@ def parse(raw: dict) -> Realm:
     lookups = tuple(raw.get("lookups", ()))
     if not set(lookups) <= set(LOOKUPS):
         raise ConfigError(f"lookups may only be {sorted(LOOKUPS)}")
-    for name in lookups:
-        if LOOKUPS[name] and not raw.get(LOOKUPS[name]):
-            raise ConfigError(f"{name} lookups need {LOOKUPS[name]}, this realm's own login")
+    for source in lookups:
+        if LOOKUPS[source] and not raw.get(LOOKUPS[source]):
+            raise ConfigError(f"{source} lookups need {LOOKUPS[source]}, this realm's own login")
     atlassian = raw.get("atlassian", {})
     if atlassian and not (isinstance(atlassian, dict) and set(atlassian) == {"cloud_id", "user"}
                           and CLOUD.match(str(atlassian["cloud_id"])) and "@" in str(atlassian["user"])):

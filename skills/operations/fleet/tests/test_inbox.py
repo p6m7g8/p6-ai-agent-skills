@@ -63,6 +63,18 @@ class InboxTest(RealmCase):
         notes = self.b.db.execute("SELECT text FROM events WHERE text LIKE 'gcal:%'").fetchall()
         self.assertEqual(len(notes), 1)
 
+    def test_rest_ends_soon_after_the_broker_does(self):
+        waited, answers = [], [None, ConnectionRefusedError()]
+
+        def ping():
+            answer = answers.pop(0)
+            if answer:
+                raise answer
+
+        with self.assertRaises(OSError):
+            inbox.rest(ping, waited.append)
+        self.assertEqual(waited, [inbox.BEAT] * 2)
+
     def test_realms_that_share_anything_are_refused(self):
         folder = self.tmp / "c"
         folder.mkdir()

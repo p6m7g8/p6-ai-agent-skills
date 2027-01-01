@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from . import broker
 
 EVERY = 300  # seconds; these services cannot tell a laptop that something changed
+BEAT = 3
 LOOK_BACK = timedelta(days=7)  # so what found no room, or came while the Mac was off, still gets in
 
 
@@ -61,12 +62,19 @@ def step(realm, ask, now=None, readers=READERS, said=()):
     return new, notes
 
 
+def rest(ping, pause=time.sleep):
+    """Wait for the next round, but ask the broker for a sign of life every few seconds, so this ends soon after it."""
+    for _ in range(0, EVERY, BEAT):
+        pause(BEAT)
+        ping()
+
+
 def loop(realm):
     """Ends when the broker does."""
     said = ()
     while True:
         try:
             _, said = step(realm, lambda op, **args: broker.call(realm.socket, op, **args), said=said)
+            rest(lambda: broker.call(realm.socket, "untold"))
         except OSError:
             return
-        time.sleep(EVERY)
