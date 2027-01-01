@@ -2,5 +2,6 @@
   "name": "fleet-srt",
   "private": true,
   "description": "Pins the sandbox the fleet runs Claude in",
-  "dependencies": { "@anthropic-ai/sandbox-runtime": "0.0.84" }
+  "dependencies": { "@anthropic-ai/sandbox-runtime": "0.0.84" },
+  "overrides": { "@anthropic-ai/sandbox-runtime": { "zod": "4.6.6" } }
 }
