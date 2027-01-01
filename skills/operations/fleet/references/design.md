@@ -80,6 +80,18 @@ title changes: the window names (`search.worker1`) stay the keys for focus, clos
 `high`, `xhigh`, or `max`, and a job run by that role passes it to Claude as `--effort`. A role without an entry passes
 no flag, so Claude uses its own default.
 
+## Scaling
+
+`--workers` and `--checkers` are how many windows to start with. The scaler, which `up` starts, checks every 10 seconds
+and opens more workers and checkers when ready jobs wait. Plain code decides; no model is involved.
+
+- It works per group (epic, or none) and role. It never scales dispatchers, and never reopens a group closed by
+  `fleet down --epic`. Extra windows stay open until `fleet down`.
+- `max_workers` (over all groups) and the day budget are the ceiling. It opens a window only if spent today plus
+  `job_budget_usd` for each running job, each idle window with work, and each new window fits.
+- A window with no live worker is replaced under its own name. A new window has 60 seconds to say hello.
+- If opening fails, it waits longer and notes it once. `windows.hold` keeps `up`, `down`, and it apart.
+
 ## Walls
 
 Claude runs with permission prompts off, so the sandbox is the boundary. It wraps the whole Claude process using

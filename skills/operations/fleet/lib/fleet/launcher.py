@@ -1,8 +1,13 @@
 """Opens, focuses, and closes the fleet's own iTerm windows. Nothing else here uses osascript."""
+import contextlib
+import fcntl
 import json
+import os
 import re
 import subprocess
+from pathlib import Path
 
+BIN = Path(__file__).resolve().parents[2] / "bin/fleet"
 SAFE = re.compile(r"[\w./ -]+")
 
 OPEN = """on run argv
@@ -55,11 +60,51 @@ def window_title(realm, name):
     return f"{title} {epic}" if epic else title
 
 
+def role_of(name) -> str:
+    return name.split(".")[-1].rstrip("0123456789")
+
+
+def group_of(name) -> str:
+    """The epic a window belongs to, or "" for the main group."""
+    return name.rpartition(".")[0]
+
+
+def count_role(names, role) -> int:
+    """Windows of one role; `up` and the scaler both count for max_workers this way."""
+    return sum(role_of(name) == role for name in names)
+
+
+def window_for(realm, epic, role, n):
+    """The (name, command) of one dispatcher, worker, or checker window."""
+    prefix = f"{epic}." if epic else ""
+    command = f"{BIN} worker {realm.name} {prefix}{role}{n} {role}"
+    return f"{prefix}{role}{n}", command + (f" --epic {epic}" if epic else "")
+
+
 class Windows:
-    """Remembers the windows this fleet opened, so it never touches any other."""
+    """Remembers the windows this fleet opened, so it never touches any other.
+
+    up, down, and the scaler hold `hold()` from first read to last change. Its file is not `*.lock` (see wait_gone).
+    """
 
     def __init__(self, realm, run=osascript):
         self.realm, self.run, self.path = realm, run, realm.state / "windows.json"
+        self.depth = 0
+
+    @contextlib.contextmanager
+    def hold(self):
+        """Lock windows.json. Holding it again here is fine; a second flock would block."""
+        if not self.depth:
+            self.realm.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+            lock = open(self.realm.state / "windows.hold", "a", encoding="utf-8")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        self.depth += 1
+        try:
+            yield
+        finally:
+            self.depth -= 1
+            if not self.depth:
+                lock.close()
 
     def all(self) -> dict:
         try:
@@ -68,14 +113,17 @@ class Windows:
             return {}
 
     def _save(self, windows):
-        self.path.write_text(json.dumps(windows))
-        self.path.chmod(0o600)
+        temp = self.path.with_suffix(".tmp")
+        temp.write_text(json.dumps(windows))
+        temp.chmod(0o600)
+        os.replace(temp, self.path)
 
     def open(self, name, command):
         if not SAFE.fullmatch(command) or not SAFE.fullmatch(name):
             raise ValueError("window commands may hold only plain words and paths")
-        window = int(self.run(OPEN, window_title(self.realm, name), "exec " + command, *self.realm.color))
-        self._save({**self.all(), name: window})
+        with self.hold():
+            window = int(self.run(OPEN, window_title(self.realm, name), "exec " + command, *self.realm.color))
+            self._save({**self.all(), name: window})
         return window
 
     def focus(self, name):
@@ -83,12 +131,13 @@ class Windows:
             self.run(FOCUS, self.all()[name])
 
     def close(self, name):
-        windows = self.all()
-        if name not in windows:
-            raise KeyError(f"{name} is not a window this fleet opened")
-        try:
-            self.run(CLOSE, windows[name])
-        except OSError:
-            pass  # already closed by hand
-        del windows[name]
-        self._save(windows)
+        with self.hold():
+            windows = self.all()
+            if name not in windows:
+                raise KeyError(f"{name} is not a window this fleet opened")
+            try:
+                self.run(CLOSE, windows[name])
+            except OSError:
+                pass  # already closed by hand
+            del windows[name]
+            self._save(windows)
