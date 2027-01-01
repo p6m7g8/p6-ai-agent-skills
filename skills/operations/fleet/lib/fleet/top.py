@@ -4,7 +4,7 @@ import os
 import time
 
 from . import ledger
-from .broker import KINDS, LOST_AFTER
+from .broker import KINDS
 
 STALL = 60
 ORDER = {"review": 0, "stalled": 1, "running": 2, "checking": 3, "queued": 4, "failed": 5, "done": 6, "cancelled": 7}
@@ -34,6 +34,8 @@ def snapshot(realm, now=None, is_alive=alive) -> dict:
     try:
         jobs = [dict(r) for r in db.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 200")]
         events = [dict(r) for r in db.execute("SELECT * FROM events ORDER BY ts DESC LIMIT 5")]
+        open_writes = "SELECT * FROM writes WHERE state IN ('asked', 'unsure') ORDER BY id"
+        writes = [dict(r) for r in db.execute(open_writes)]
         workers = [dict(r) for r in db.execute("SELECT * FROM workers ORDER BY name")]
         spent, done = ledger.spent_today(db), ledger.done_today(db)
     finally:
@@ -48,7 +50,8 @@ def snapshot(realm, now=None, is_alive=alive) -> dict:
     for worker in workers:
         up = is_alive(worker["pid"])
         worker["state"] = "gone" if not up else f"#{busy[worker['name']]}" if worker["name"] in busy else "idle"
-    return {"now": now, "jobs": jobs, "events": events, "workers": workers, "spent": spent, "done": done}
+    return {"now": now, "jobs": jobs, "events": events, "workers": workers, "spent": spent, "done": done,
+            "writes": writes}
 
 
 def rank(jobs, by="need", everything=False):
@@ -59,7 +62,7 @@ def rank(jobs, by="need", everything=False):
 
 
 def render(realm, snap, width, by="need", everything=False):
-    """Returns (style, text) lines, and the jobs shown in order."""
+    """Returns (style, text) lines, the jobs shown in order, and the line the first job is on."""
     count = {}
     for job in snap["jobs"]:
         count[job["state"]] = count.get(job["state"], 0) + 1
@@ -73,6 +76,11 @@ def render(realm, snap, width, by="need", everything=False):
         ("", " Workers  " + ("  ".join(f"{w['name']}:{w['state']}" for w in snap["workers"]) or "none")),
         ("title", f" {'ID':>4} {'ROLE':<10} {'STATE':<9} {'FOR':>7} {'TRY':>3} {'COST':>6}  {'WORKER':<12} JOB"),
     ]
+    for write in snap["writes"]:
+        need = "needs your yes" if write["state"] == "asked" else "check by hand: may have happened"
+        lines.insert(-1, ("bad", f" D{write['id']} {write['action']} for #{write['job']} {need}"
+                                 f"   fleet decide {realm.name} {write['id']}"))
+    first = len(lines)
     jobs = rank(snap["jobs"], by, everything)
     for job in jobs:
         since = job["started"] if job["state"] in ("running", "stalled") else job["finished"] or job["created"]
@@ -85,7 +93,8 @@ def render(realm, snap, width, by="need", everything=False):
         when = time.strftime("%-I:%M:%S %p", time.localtime(event["ts"]))
         lines.append(("", f" {when:>11}  #{event['job'] or '-'} {event['text']}"))
     lines.append(("title", " " + HELP))
-    return [(style, "".join(c if c.isprintable() else " " for c in text)[: width - 1]) for style, text in lines], jobs
+    shown = [(style, "".join(c if c.isprintable() else " " for c in text)[: width - 1]) for style, text in lines]
+    return shown, jobs, first
 
 
 def scroll(lines, first, at, height):
@@ -108,9 +117,9 @@ def _screen(screen, realm, windows, every):
     screen.timeout(every * 1000)
     while True:
         height, width = screen.getmaxyx()
-        lines, jobs = render(realm, snapshot(realm), width, by, everything)
+        lines, jobs, first = render(realm, snapshot(realm), width, by, everything)
         at = max(0, min(at, len(jobs) - 1))
-        lines, row = scroll(lines, 5, at, height)
+        lines, row = scroll(lines, first, at, height)
         screen.erase()
         for y, (style, text) in enumerate(lines[:height]):
             look = styles.get(style, 0) | (curses.A_UNDERLINE if jobs and y == row else 0)

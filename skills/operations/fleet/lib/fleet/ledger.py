@@ -11,12 +11,30 @@ CREATE TABLE IF NOT EXISTS jobs (
   worker TEXT NOT NULL DEFAULT '', lease TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
   created REAL NOT NULL, started REAL, beat REAL, finished REAL,
   result TEXT NOT NULL DEFAULT '', feedback TEXT NOT NULL DEFAULT '', cost REAL NOT NULL DEFAULT 0,
-  session TEXT NOT NULL DEFAULT '', wrote INTEGER NOT NULL DEFAULT 0);
+  session TEXT NOT NULL DEFAULT '', wrote INTEGER NOT NULL DEFAULT 0,
+  writes TEXT NOT NULL DEFAULT '[]');
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, id);
 CREATE TABLE IF NOT EXISTS events (ts REAL NOT NULL, job INTEGER, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS spend (ts REAL NOT NULL, job INTEGER, usd REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS writes (
+  id INTEGER PRIMARY KEY, job INTEGER NOT NULL, action TEXT NOT NULL, payload TEXT NOT NULL, sha TEXT NOT NULL,
+  state TEXT NOT NULL, asked REAL NOT NULL, expires REAL NOT NULL, decided REAL, decider TEXT NOT NULL DEFAULT '',
+  result TEXT NOT NULL DEFAULT '', told INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS workers (name TEXT PRIMARY KEY, role TEXT, pid INTEGER, window INTEGER, seen REAL);
 """
+
+
+def add_missing(db: sqlite3.Connection):
+    """Bring a ledger made by an older fleet up to date. This only ever adds columns, each with its default."""
+    new = sqlite3.connect(":memory:")
+    new.executescript(SCHEMA)
+    for (table,) in new.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+        have = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+        for _, name, kind, required, default, _ in new.execute(f"PRAGMA table_info({table})"):
+            if name not in have:
+                rest = f" NOT NULL DEFAULT {default}" if required else ""
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}{rest}")
+    new.close()
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -26,6 +44,7 @@ def connect(path: Path) -> sqlite3.Connection:
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA synchronous=FULL")
     db.executescript(SCHEMA)
+    add_missing(db)
     path.chmod(0o600)
     return db
 

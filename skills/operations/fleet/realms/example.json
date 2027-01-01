@@ -10,5 +10,7 @@
   "job_budget_usd": 2,
   "day_budget_usd": 20,
   "repos": { "demo": "~/src/demo" },
+  "github": { "demo": "octocat/demo" },
+  "allow": [],
   "domains": []
 }

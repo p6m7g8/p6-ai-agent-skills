@@ -1,4 +1,6 @@
+import fcntl
 import json
+import socket
 import sqlite3
 import threading
 import time
@@ -155,6 +157,32 @@ class BrokerTest(RealmCase):
                 with self.assertRaises(broker.Refused):
                     broker.call(self.realm.socket, op)
             server.shutdown()
+
+    def test_a_second_broker_is_refused_and_changes_nothing(self):
+        lock = self.realm.state / "broker.lock"
+        with open(lock, "w", encoding="utf-8") as first:
+            fcntl.flock(first, fcntl.LOCK_EX)
+            print(123, file=first, flush=True)
+            with self.assertRaisesRegex(broker.Refused, "already running"):
+                broker.serve(self.realm)
+        self.assertEqual(lock.read_text(), "123\n")
+
+    def test_no_answer_counts_as_a_lost_connection(self):
+        with socket.socket(socket.AF_UNIX) as deaf:
+            deaf.bind(str(self.realm.socket))
+            deaf.listen()
+            threading.Thread(target=lambda: deaf.accept()[0].close(), daemon=True).start()
+            with self.assertRaises(ConnectionError):
+                broker.call(self.realm.socket, "job", job_id=1)
+
+    def test_an_older_ledger_gains_the_new_columns_and_keeps_its_jobs(self):
+        self.b.submit("kept", "p")
+        self.b.db.execute("ALTER TABLE jobs DROP COLUMN writes")
+        self.b.db.close()
+        self.b = broker.Broker(self.realm)
+        self.addCleanup(self.b.db.close)
+        self.run_one("worker")
+        self.assertEqual((self.b.job(1)["title"], self.b.job(1)["writes"]), ("kept", "[]"))
 
     def test_viewer_cannot_write(self):
         view = ledger.read_only(self.realm.db)

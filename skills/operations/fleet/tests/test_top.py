@@ -14,7 +14,7 @@ class TopTest(RealmCase):
         b.hello("worker1", "worker", 999)
         b.claim("worker1", "worker")
         snap = top.snapshot(self.realm, is_alive=lambda pid: False)
-        lines, jobs = top.render(self.realm, snap, 100)
+        lines, jobs, _ = top.render(self.realm, snap, 100)
         self.assertEqual(jobs[0]["state"], "stalled")
         self.assertTrue(all(len(text) < 100 and "\x1b" not in text for _, text in lines))
         snap = top.snapshot(self.realm, now=time.time() + 90, is_alive=lambda pid: True)
@@ -28,7 +28,7 @@ class TopTest(RealmCase):
         for title, when in (("old", 1), ("new", time.time())):
             b.db.execute("UPDATE jobs SET state = 'done', finished = ? WHERE title = ?", (when, title))
         b.db.execute("INSERT INTO spend (ts, usd) VALUES (?, 3)", (time.time(),))
-        lines, _ = top.render(self.realm, top.snapshot(self.realm), 100)
+        lines = top.render(self.realm, top.snapshot(self.realm), 100)[0]
         self.assertIn("$3.00 per job finished today", lines[2][1])
 
     def test_says_so_when_the_fleet_never_started(self):

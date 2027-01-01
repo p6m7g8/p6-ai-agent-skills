@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import broker, handover, sandbox
+from . import broker, change, handover, sandbox
 from .handover import clean, quiet_git
 
 ROLES = Path(__file__).resolve().parents[2] / "roles"
@@ -32,10 +32,19 @@ def fill(realm, job, box, ask):
     """Put the starting files in the box: a clone of the repo, or the work to be checked."""
     work = box / "work"
     if job["kind"] == "check":
-        work.rmdir()
-        handover.restore(handover.archive_of(box_of(realm, ask("job", job_id=job["parent"]))), "work", work)
+        parent = ask("job", job_id=job["parent"])
+        theirs, writes = box_of(realm, parent), json.loads(parent["writes"])
+        if writes:
+            change.check_out(change.beside(theirs, "bundle"), work, f"fleet/job-{parent['id']}")
+        else:
+            work.rmdir()
+            handover.restore(handover.archive_of(theirs), "work", work)
+        (box / "requests/writes.json").write_text(json.dumps(writes, indent=2))
         return
-    if job["repo"]:
+    if job["repo"] in realm.github:
+        change.start(realm.repos[job["repo"]], box, f"fleet/job-{job['id']}")
+    elif job["repo"]:
+        work.rmdir()
         quiet_git(box, "clone", "-q", "--no-hardlinks", realm.repos[job["repo"]], "work")
         quiet_git(work, "remote", "remove", "origin")
         quiet_git(work, "switch", "-qc", f"fleet/job-{job['id']}")
@@ -60,6 +69,20 @@ def prompt_for(job, ask) -> str:
     if job["feedback"]:
         parts.append("An earlier attempt did not pass. What was wrong:\n" + job["feedback"])
     return "\n\n".join(parts)
+
+
+def harvest(realm, job, box) -> list:
+    """The write the worker asked for, tied to one sealed commit. It is only a request; the gate decides."""
+    raw = handover.read(handover.archive_of(box), "requests/writes.json", 200_000)
+    found = json.loads(raw) if raw else []
+    if not isinstance(found, list) or len(found) > 1 or not all(isinstance(w, dict) for w in found):
+        raise ValueError("writes.json must hold a list with one request")
+    if found and job["repo"] not in realm.github:
+        raise ValueError("this job's repo has no GitHub destination in the realm config")
+    for write in found:
+        title = str(write.get("title", ""))[:200]
+        write["head"], write["changes"] = change.seal(realm, realm.repos[job["repo"]], box, title)
+    return found
 
 
 def show(line: str, out=print) -> dict:
@@ -148,14 +171,17 @@ def step(realm, name, role, ask, token, wait=30, run=run_claude, save=handover.s
     except (OSError, ValueError, subprocess.SubprocessError, sandbox.SandboxError, KeyError,
             broker.Refused) as exc:
         ok, result, cost, session = False, f"could not run: {exc}", 0.0, ""
+    writes = []
     try:
         if ok and job["kind"] == "work":
             with beating(ask, job):
                 save(realm, box)
-    except (OSError, ValueError, sandbox.SandboxError) as exc:
+                writes = harvest(realm, job, box)
+    except (OSError, ValueError, subprocess.SubprocessError, sandbox.SandboxError) as exc:
         ok, result = False, f"could not keep the work: {exc}"
     try:
-        state = ask("finish", job_id=job["id"], lease=job["lease"], ok=ok, result=result, cost=cost, session=session)
+        state = ask("finish", job_id=job["id"], lease=job["lease"], ok=ok, result=result, cost=cost, session=session,
+                    writes=writes)
         print(f"=== #{job['id']} {state}  ${cost:.2f}", flush=True)
     except broker.Refused as exc:
         print(f"=== #{job['id']} dropped: {clean(str(exc))}", flush=True)
