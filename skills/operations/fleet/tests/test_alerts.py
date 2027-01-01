@@ -140,8 +140,8 @@ class KindsTest(AlertCase):
         self.assertEqual(self.news(), [])
         self.turn("checker", PASS)
         self.assertEqual(self.news(), [f"#{one} done: read the report with fleet show alpha {one}",
-                                       f"D1 needs the user's yes (job #{one}): tell the user to read it and answer "
-                                       "with: fleet decide alpha 1"])
+                                       f"D1 needs the user's yes (job #{one}): show it with fleet request alpha 1; "
+                                       "the user can answer in Slack, or by replying yes D1 here"])
         row = self.b.write(1)
         self.b.decide(1, row["sha"], True, "me")
         self.assertEqual(self.news(), [])  # the user's own answer is not news

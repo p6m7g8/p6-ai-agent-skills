@@ -158,7 +158,7 @@ def question(row, realm) -> list:
     """Every field of the payload in full, over as many messages as it takes. The buttons go on the last one only.
     If it would take too many, there are no buttons at all: nobody approves what they cannot see."""
     name = f"D{row['id']}: {KINDS.get(row['action']) or clean(row['action'])[:60]}"
-    command = f"fleet decide {realm} {row['id']}"
+    command = f"Main will show it in your chat: reply yes D{row['id']} or no D{row['id']} there."
     groups, size = [[]], 0
     for key, value in fields(row["payload"]):
         for block, weight in field(key, value):
@@ -192,7 +192,7 @@ def question(row, realm) -> list:
         lines.append(f"{label}: {short}")
     note = f"Too long for Slack: it would need {count} messages, so there are no buttons. Read it on the Mac, then run:"
     body = [{"type": "section", "text": plain(note)}, rich([pre("\n".join(lines))]), rich([pre(command)])]
-    return [message(1, body, f"{name} is too long for Slack. Run: {command}")]
+    return [message(1, body, f"{name} is too long for Slack. {command}")]
 
 
 class Bridge:
@@ -222,8 +222,8 @@ class Bridge:
             except Rejected as exc:  # Slack will never take this one, so say so once rather than block all later news
                 print(f"slack: D{row['id']} was refused: {exc}", flush=True)
                 if row["state"] == "asked":
-                    self.say(f"D{row['id']} could not be shown in Slack. Read it on the Mac and run: "
-                             f"fleet decide {self.realm.name} {row['id']}")
+                    self.say(f"D{row['id']} could not be shown in Slack. Main will show it in your chat: "
+                             f"reply yes D{row['id']} or no D{row['id']} there.")
             self.ask("told", write_id=row["id"], state=row["state"])
 
     def hear(self, kind, payload):

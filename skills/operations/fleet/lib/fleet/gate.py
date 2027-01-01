@@ -73,8 +73,9 @@ class Gate:
                  now + ASK_FOR, "allow list" if free else ""))
             self.log(job["id"], f"write D{cur.lastrowid} {action}: " + ("on the allow list" if free else "needs a yes"))
             if not free:
-                self._alert("write", job["id"], f"D{cur.lastrowid} needs the user's yes (job #{job['id']}): tell the "
-                            f"user to read it and answer with: fleet decide {self.realm.name} {cur.lastrowid}")
+                self._alert("write", job["id"], f"D{cur.lastrowid} needs the user's yes (job #{job['id']}): show it "
+                            f"with fleet request {self.realm.name} {cur.lastrowid}; the user can answer in Slack, or "
+                            f"by replying yes D{cur.lastrowid} here")
 
     def write(self, write_id):
         with self.lock:

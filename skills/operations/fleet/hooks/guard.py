@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import time
 
 try:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -27,9 +28,11 @@ DENY = {
 }
 INTERNAL = ("worker", "broker", "github-writer", "inbox", "reader", "slack")
 DIRECT = "fleet submit --direct skips the dispatcher and needs the user's own yes"
-SOCKETS = re.compile(r"admin\.sock|ledger\.db|broker\.sock|ledger\.db-(?:wal|shm)")
+SOCKETS = re.compile(r"admin\.sock|ledger\.db|broker\.sock|ledger\.db-(?:wal|shm)|\.said\b|/said(?![\w.-])")
 PYTHON = re.compile(r"^python[0-9.]*$")
 FLEETISH = re.compile(r"(?<![\w.-])(?:[\w./~-]*/)?fleet\s+\w|bin/fleet|" + SOCKETS.pattern)
+SESSION = {"id": None}  # the session of the hook input being judged; `fleet answer` is matched against its prompt
+ANSWER_AGE = 30 * 60  # a recorded yes or no is good for as long as a write request is
 SAFE_MODES = ("default", "acceptEdits", "plan")  # where an `ask` is known to reach the user
 
 
@@ -81,6 +84,8 @@ def fleet(args):
         return [("deny", DENY[sub])]
     if sub in INTERNAL:
         return [("deny", f"fleet {sub} is started by fleet up; never run it by hand")]
+    if sub == "answer":
+        return answered(args[1:])
     if sub == "submit":
         for word in args[1:]:
             if word == "--":
@@ -90,9 +95,33 @@ def fleet(args):
     return []
 
 
+def answered(rest):
+    """`fleet answer REALM ID yes|no --sha SHA` passes unnoticed only if the user's latest prompt said exactly that."""
+    exact = (len(rest) == 5 and re.fullmatch(r"[A-Za-z0-9][\w-]*", rest[0]) and rest[1].isdigit()
+             and rest[2] in ("yes", "no") and rest[3] == "--sha" and shell.DYN not in rest[4])
+    if not exact:
+        return [("ask", "fleet answer: cannot tell which request and answer this passes on; write it as "
+                        "fleet answer REALM ID yes|no --sha SHA")]
+    realm, number, word = rest[0], int(rest[1]), rest[2]
+    why = f"fleet answer {realm} D{number} {word} needs the user to have said {word} D{number} in their last message"
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import said
+        record = said.read(SESSION["id"]) if isinstance(SESSION["id"], str) and SESSION["id"] else None
+        if (record and record["answer"] == word and number in record["ids"] and record["realm"] in ("", realm)
+                and time.time() - record["ts"] < ANSWER_AGE):
+            if not record["realm"]:  # one answer with no realm name serves the first realm that uses it, not two
+                said.write(SESSION["id"], {**record, "realm": realm})
+            return []
+    except Exception:
+        pass
+    return [("ask", why)]
+
+
 def decide(data, raw):
     """Returns (decision, reason), or None to leave it to the normal permission flow."""
     tool = data.get("tool_name") if isinstance(data, dict) else None
+    SESSION["id"] = data.get("session_id") if isinstance(data, dict) else None
     if tool not in ("Bash", "Monitor"):
         return None
     given = data.get("tool_input")
@@ -106,6 +135,8 @@ def decide(data, raw):
         return fallback(raw, "the fleet guard could not load its shell reader")
     found = []
     for text in texts:
+        if re.search(r"[<>]\s*[^\s;&|]*(?:\.said\b|/said/)", text):  # the lexer drops redirection targets
+            found.append(("deny", "reach the fleet only through its commands, never its answer record"))
         try:
             found += verdicts(text)
         except (shell.Unparsable, RecursionError):
@@ -116,6 +147,8 @@ def decide(data, raw):
             if kind == want:
                 if kind == "ask" and data.get("permission_mode", "default") not in SAFE_MODES:
                     # Not documented: an ask may be skipped when nothing can prompt. Fail toward no.
+                    if why.startswith("fleet answer"):
+                        return "deny", f"{why}; ask the user to reply yes D3 or no D3 (with the request's own number)"
                     return "deny", f"{why}; this mode cannot ask the user, so tell them to run it themselves"
                 return kind, why
     return None

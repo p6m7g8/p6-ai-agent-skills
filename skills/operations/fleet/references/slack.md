@@ -38,4 +38,4 @@ text is always literal: a mention, link or `*bold*` in it is shown as typed, nev
 
 A long request is split over several messages marked `part 2 of 3`. Only the last has the buttons, after everything
 has been shown. If it would need more than 6 messages, or Slack refuses it, there are no buttons: the DM gives a short
-summary and the exact command `fleet decide REALM ID` to read and answer it on the Mac.
+summary, and says that main will show it in chat, where the user answers `yes D3` or `no D3`.

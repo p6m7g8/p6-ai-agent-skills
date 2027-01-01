@@ -117,6 +117,13 @@ A worker cannot write to any service. It leaves a request in a file, and then:
    `allow` list covers it.
 4. One writer for each service runs it once. Only that writer reads that service's token.
 
+The yes can come three ways, and the ledger records which (`decider`): Slack buttons (`slack`), the user's own terminal
+with `fleet decide` (`terminal`), or the user's reply in main (`main`). In main, `fleet request REALM ID` prints the
+request read-only: the whole payload, its full sha, and a line saying it is text from a worker. Main shows it to the
+user, who replies `yes D3` or `no D3`. Main then runs `fleet answer REALM ID yes|no --sha SHA`, which calls the same
+`decide` op with `by="main"`. The gate's checks do not change: state, expiry, and the exact sha. No option lets a caller
+pick the source, and `fleet decide` stays denied to main. What makes main's `answer` the user's own is the guard below.
+
 A yes lasts 30 minutes and fits one payload. If a writer dies halfway, the write becomes `unsure` and never reruns.
 
 ## Lookups
@@ -183,6 +190,11 @@ only then marks them delivered, and exits. Main runs it in the background, so it
 - An alert holds only ids, states, the source name from the known list, a goal's title typed by a person (cleaned, one
   line, 40 characters), and the next command. Never a result, a failure text, a held text, a write payload, or an
   outside item's title: all of those can come from strangers or workers, and an alert lands in a model's context.
+- A new write's alert gives main only the steps: show it with `fleet request REALM ID`, and the user may answer in Slack
+  or by replying `yes D3`. Main does read the payload, through `fleet request` and nowhere else. That is acceptable
+  because the user must see all of it anyway, it is shown marked as text from a worker, it reaches main only when it
+  is asked for, and no text in it can make main answer: `fleet answer` passes the guard only if the user's own
+  last message said the answer.
 - The `alerts` and `delivered` ops are apart from Slack's `untold` and `told`: neither channel uses up the other's news.
 - If a waiter is killed between printing and marking, the alert comes again. It is never lost, and may come twice.
 - One waiter for each realm, held with `waiter.hold`. That file is not named `*.lock`, so `fleet down` does not wait for
@@ -204,14 +216,18 @@ command it finds:
 - `ask`: `submit --direct` (including argparse's shortened `--dir`). Where the hook input says the mode is not one of
   `default`, `acceptEdits`, `plan`, the `ask` becomes a `deny`, because it is not documented whether an `ask` still
   prompts in `bypassPermissions`, `dontAsk`, auto, or headless modes.
+- `fleet answer REALM ID yes|no --sha SHA` gets no answer only if the user's latest prompt in this same session gave
+  that same answer for that id. Otherwise it is an `ask` (a `deny` in modes that cannot ask, telling main to ask the
+  user to reply `yes D3` or `no D3`). Anything it cannot read exactly (variables, a missing id, another order) is an
+  `ask`. `fleet request` gets no answer. Any mention of the record file is a `deny`.
 - Everything else gets no answer, so the user's normal prompts apply. That includes `accept`, in every mode, also when
   wrapped (`bash -c`) or chained with a command that is not denied. The hook never prints `allow`.
 - If `shell.py` cannot be loaded, anything that mentions `fleet`, `admin.sock`, or `ledger.db` is denied.
 
 Why `accept` is left to the user's word: the user asked for fewer steps from themselves. For a held item they read one
 thing with `fleet show` and give one yes or no, and main runs `accept` or `cancel`. The code cannot prove the user said
-yes; that is an instruction to main in `SKILL.md`. Opening a pull request is not covered: a write still needs the user's
-own `fleet decide` or Slack answer on the exact payload, and `decide` stays denied to main. What still protects a held
+yes; that is an instruction to main in `SKILL.md`. Opening a pull request is not covered: a write still needs the user's own yes on the exact payload, from Slack or
+their reply in chat passed on with `fleet answer` (below), and `decide` stays denied to main. What still protects a held
 item:
 
 - It stays `held` until `accept` is run, and no model in the fleet sees it before that.
@@ -219,7 +235,30 @@ item:
   write anything by itself.
 - The sandbox and the gate hold, whatever main does. The guard is not a wall.
 
+The proof that the user said it is `hooks/said.py`, a UserPromptSubmit hook declared in the same frontmatter. It gets
+`session_id` and `prompt`, and each new prompt replaces the session's earlier record, so `yes D3` followed by `wait`
+counts for nothing. It keeps only the parsed answer, ids, realm name and time, never the prompt, in
+`FLEET_STATE/said/` (mode 0700; files 0600, named by a hash of the session id, written atomically, removed after a
+day). A prompt counts only if all of it is an answer naming requests: `yes D3`, `D3 yes`, `no D3`, `yes D3 D4`,
+ignoring case and simple punctuation, with an optional realm name. `yes D3 but change the title`, quoted or pasted
+text, task notices, and longer prose do not count. D numbers are separate in each realm, so a record with no realm
+name serves only the first realm that uses it. A record is good for 30 minutes, and is ignored unless it is a private
+file of this user. The hook prints nothing and never blocks a prompt.
+
 Limits:
+
+- The two hooks work together, so if `said.py` never fires there is no record and every `fleet answer` is an `ask`,
+  never a silent pass. It is not confirmed in the official docs that a skill's frontmatter `UserPromptSubmit` hook
+  fires. If it does not, put this in `settings.json`, with the absolute path:
+
+```json
+{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command",
+  "command": "python3 -B /path/to/skills/operations/fleet/hooks/said.py"}]}]}}
+```
+
+- The user's typed yes is matched by session, id, answer and realm, not by the text shown; the gate checks the sha.
+- The hooks catch mistakes; they are not a wall. Main can still run code that writes the record file or talks to the
+  socket. The walls are the sandbox, the held state, and the gate's exact-payload yes.
 
 - It catches mistakes and is not a security wall. A shell script, an alias, a variable that holds `fleet`, or a program
   that talks to the socket by itself gets past it. The walls are the sandbox, the held state, and the gate's exact-payload

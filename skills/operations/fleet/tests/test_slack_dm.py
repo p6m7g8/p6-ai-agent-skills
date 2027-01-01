@@ -158,8 +158,8 @@ class SlackTest(RealmCase):
         self.assertFalse(has_buttons(messages[0]))
         text = " ".join(strings(messages[0]["blocks"]))
         self.assertIn("Too long for Slack", text)
-        self.assertIn("fleet decide alpha 3", text)
-        self.assertIn("fleet decide alpha 3", messages[0]["text"])
+        self.assertIn("reply yes D3 or no D3", text)
+        self.assertIn("reply yes D3 or no D3", messages[0]["text"])
         limits(self, messages[0])
 
     def test_hostile_text_stays_literal(self):
@@ -212,7 +212,7 @@ class SlackTest(RealmCase):
         self.assertEqual(self.ask("untold"), [])
         self.assertEqual(len(self.posts), 1)
         self.assertFalse(has_buttons(self.posts[0]))
-        self.assertIn("fleet decide alpha 1", self.posts[0]["text"])
+        self.assertIn("reply yes D1 or no D1", self.posts[0]["text"])
 
     def test_slack_refusing_the_content_is_told_apart_from_an_outage(self):
         def reply(error):
