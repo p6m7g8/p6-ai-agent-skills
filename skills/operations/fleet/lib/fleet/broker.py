@@ -1,0 +1,304 @@
+"""The job queue for one realm. Plain code, no model: it decides who runs what, and when."""
+import contextlib
+import fcntl
+import json
+import os
+import secrets
+import socket
+import socketserver
+import threading
+import time
+
+from . import ledger
+
+KINDS = {"plan": "dispatcher", "work": "worker", "check": "checker"}
+LOST_AFTER = 120
+MAX_ATTEMPTS = 3
+MAX_PLAN = 12
+MAX_LINE = 1_000_000
+
+
+class Refused(Exception):
+    """The request is not allowed or no longer applies."""
+
+
+def last_json(text: str) -> dict:
+    """The last JSON object in a model's reply; replies often wrap it in prose."""
+    decoder, found = json.JSONDecoder(), None
+    at = text.find("{")
+    while at != -1:
+        try:
+            value, end = decoder.raw_decode(text, at)
+            found, at = value, text.find("{", end)
+        except json.JSONDecodeError:
+            at = text.find("{", at + 1)
+    if not isinstance(found, dict):
+        raise Refused("reply holds no JSON object")
+    return found
+
+
+class Broker:
+    def __init__(self, realm):
+        self.realm = realm
+        self.db = ledger.connect(realm.db)
+        self.lock = threading.RLock()
+        self.ready = threading.Condition(self.lock)
+
+    @contextlib.contextmanager
+    def change(self):
+        """One atomic change: a crash leaves all of it or none of it."""
+        with self.ready:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            self.db.execute("COMMIT")
+            self.ready.notify_all()
+
+    def log(self, job, text):
+        self.db.execute("INSERT INTO events VALUES (?, ?, ?)", (time.time(), job, text[:300]))
+
+    def job(self, job_id):
+        row = self.db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None:
+            raise Refused(f"no job {job_id}")
+        return dict(row)
+
+    def _add(self, kind, title, prompt, **more):
+        row = {"kind": kind, "title": title[:120], "prompt": prompt, "state": "queued", "created": time.time(), **more}
+        marks = ", ".join("?" * len(row))
+        cur = self.db.execute(f"INSERT INTO jobs ({', '.join(row)}) VALUES ({marks})", tuple(row.values()))
+        self.log(cur.lastrowid, f"queued {kind}: {row['title']}")
+        return cur.lastrowid
+
+    def submit(self, title, prompt, kind="work", repo="", epic="", needs=(), checked=True):
+        if kind not in ("plan", "work"):
+            raise Refused(f"cannot submit kind {kind!r}")
+        if repo and repo not in self.realm.repos:
+            raise Refused(f"repo {repo!r} is not in realm {self.realm.name}")
+        if not title.strip() or not prompt.strip():
+            raise Refused("title and prompt are required")
+        with self.change():
+            for need in needs:
+                self.job(need)
+            return self._add(kind, title, prompt, repo=repo, epic=epic, needs=json.dumps(list(needs)),
+                             checked=int(bool(checked and kind == "work")))
+
+    def _pick(self, role):
+        rows = self.db.execute("SELECT * FROM jobs WHERE state = 'queued' ORDER BY id").fetchall()
+        for row in rows:
+            states = {self.job(n)["state"] for n in json.loads(row["needs"])}
+            if states & {"failed", "review", "cancelled"}:
+                self.db.execute("UPDATE jobs SET state = 'failed', finished = ?, result = ? WHERE id = ?",
+                                (time.time(), "a job this one needs did not finish", row["id"]))
+                self.log(row["id"], "failed: a needed job did not finish")
+            elif KINDS[row["kind"]] == role and states <= {"done"}:
+                return dict(row)
+        return None
+
+    def claim(self, worker, role, wait=0.0):
+        """Hand out one job, waiting up to `wait` seconds for one to appear."""
+        if role not in KINDS.values():
+            raise Refused(f"unknown role {role!r}")
+        deadline = time.monotonic() + min(float(wait), 60)
+        while True:
+            with self.change_if_any(role) as job:
+                if job:
+                    lease, now = secrets.token_hex(16), time.time()
+                    self.db.execute(
+                        "UPDATE jobs SET state = 'running', worker = ?, lease = ?, model = ?, started = ?, beat = ?,"
+                        " attempt = attempt + 1 WHERE id = ?",
+                        (worker, lease, self.realm.models[role], now, now, job["id"]))
+                    self.log(job["id"], f"started by {worker}")
+                    return self.job(job["id"])
+            with self.ready:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                self.ready.wait(min(left, 5))
+
+    @contextlib.contextmanager
+    def change_if_any(self, role):
+        with self.lock:
+            if ledger.spent_today(self.db) >= self.realm.day_budget_usd:
+                yield None
+                return
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._pick(role)
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            finally:
+                if self.db.in_transaction:
+                    self.db.execute("COMMIT")
+
+    def _held(self, job_id, lease):
+        job = self.job(job_id)
+        if job["state"] != "running" or not secrets.compare_digest(job["lease"], str(lease)):
+            raise Refused(f"job {job_id} is no longer yours")
+        return job
+
+    def beat(self, job_id, lease):
+        with self.change():
+            self._held(job_id, lease)
+            self.db.execute("UPDATE jobs SET beat = ? WHERE id = ?", (time.time(), job_id))
+
+    def finish(self, job_id, lease, ok, result="", cost=0.0, session=""):
+        with self.change():
+            job, now = self._held(job_id, lease), time.time()
+            self.db.execute("UPDATE jobs SET lease = '', finished = ?, result = ?, cost = cost + ?, session = ?"
+                            " WHERE id = ?", (now, result, float(cost), session, job_id))
+            self.db.execute("INSERT INTO spend VALUES (?, ?, ?)", (now, job_id, float(cost)))
+            if not ok:
+                self._retry(job, result)
+            elif job["kind"] == "work" and job["checked"]:
+                self._set(job_id, "checking", "waiting for a checker")
+                self._add("check", f"check #{job_id}: {job['title']}", job["prompt"], parent=job_id,
+                          epic=job["epic"], repo=job["repo"], checked=0)
+            elif job["kind"] == "check":
+                self._verdict(job, result)
+            elif job["kind"] == "plan":
+                self._plan(job, result)
+            else:
+                self._set(job_id, "done", "done")
+            return self.job(job_id)["state"]
+
+    def _set(self, job_id, state, note):
+        self.db.execute("UPDATE jobs SET state = ? WHERE id = ?", (state, job_id))
+        self.log(job_id, note)
+
+    def _retry(self, job, why):
+        """Run again, unless it may have written something or has used its attempts."""
+        if job["wrote"]:
+            self._set(job["id"], "review", "stopped after asking for a write; a person must look")
+        elif job["attempt"] >= MAX_ATTEMPTS:
+            self._set(job["id"], "failed", f"failed after {job['attempt']} attempts: {why}")
+            if job["kind"] == "check":
+                self._set(job["parent"], "review", "the check never finished; a person must look")
+        else:
+            self.db.execute("UPDATE jobs SET feedback = ? WHERE id = ?", (why[:4000], job["id"]))
+            self._set(job["id"], "queued", f"queued again: {why}")
+
+    def _verdict(self, job, result):
+        try:
+            verdict = last_json(result)
+            if verdict.get("verdict") not in ("pass", "fail"):
+                raise Refused("verdict must be pass or fail")
+        except Refused as exc:
+            self._retry(job, str(exc))
+            return
+        self._set(job["id"], "done", f"verdict: {verdict['verdict']}")
+        parent = self.job(job["parent"])
+        if parent["state"] != "checking":
+            return
+        if verdict["verdict"] == "pass":
+            self._set(parent["id"], "done", "passed its check")
+        else:
+            self._retry(parent, "checker said: " + str(verdict.get("reason", "no reason given")))
+
+    def _plan(self, job, result):
+        try:
+            steps = last_json(result).get("jobs")
+            if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_PLAN:
+                raise Refused(f"a plan needs 1 to {MAX_PLAN} jobs")
+            for at, step in enumerate(steps):
+                if not isinstance(step, dict) or not step.get("title") or not step.get("prompt"):
+                    raise Refused(f"job {at} needs a title and a prompt")
+                if not all(isinstance(n, int) and 0 <= n < at for n in step.get("needs", [])):
+                    raise Refused(f"job {at} may only need earlier jobs")
+        except Refused as exc:
+            self._retry(job, str(exc))
+            return
+        ids = []
+        for step in steps:
+            needs = json.dumps([ids[n] for n in step.get("needs", [])])
+            ids.append(self._add("work", str(step["title"]), str(step["prompt"]), parent=job["id"],
+                                 epic=job["epic"], repo=job["repo"], needs=needs))
+        self._set(job["id"], "done", f"planned {len(ids)} jobs")
+
+    def reap(self, now=None):
+        """Take back jobs whose runner went silent."""
+        cutoff = (now or time.time()) - LOST_AFTER
+        with self.change():
+            rows = self.db.execute("SELECT * FROM jobs WHERE state = 'running' AND beat < ?", (cutoff,)).fetchall()
+            for row in rows:
+                self.db.execute("UPDATE jobs SET lease = '' WHERE id = ?", (row["id"],))
+                self._retry(dict(row), "its runner went silent; an earlier try may have partly finished")
+            return len(rows)
+
+    def cancel(self, job_id):
+        with self.change():
+            if self.job(job_id)["state"] in ("done", "failed", "cancelled"):
+                raise Refused(f"job {job_id} already ended")
+            self.db.execute("UPDATE jobs SET lease = '', finished = ? WHERE id = ?", (time.time(), job_id))
+            self._set(job_id, "cancelled", "cancelled")
+
+    def hello(self, name, role, pid, window=0):
+        with self.change():
+            self.db.execute("INSERT OR REPLACE INTO workers VALUES (?, ?, ?, ?, ?)",
+                            (name, role, pid, window, time.time()))
+
+    def goodbye(self, name):
+        with self.change():
+            self.db.execute("DELETE FROM workers WHERE name = ?", (name,))
+
+
+ADMIN_OPS = {"submit", "claim", "beat", "finish", "cancel", "hello", "goodbye", "job"}
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        try:
+            request = json.loads(self.rfile.readline(MAX_LINE))
+            op = request.pop("op")
+            if op not in self.server.ops:
+                raise Refused(f"unknown op {op!r}")
+            reply = {"ok": True, "value": getattr(self.server.broker, op)(**request)}
+        except (Refused, ValueError, KeyError, TypeError, AttributeError) as exc:
+            reply = {"ok": False, "error": str(exc) or type(exc).__name__}
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            self.wfile.write(json.dumps(reply).encode() + b"\n")
+
+
+class Server(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+
+    def __init__(self, path, broker, ops=frozenset(ADMIN_OPS)):
+        self.broker, self.ops = broker, ops
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+        old = os.umask(0o177)
+        try:
+            super().__init__(str(path), Handler)
+        finally:
+            os.umask(old)
+
+
+def call(path, op, **args):
+    """Send one request to a broker and return its answer."""
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(90)
+        sock.connect(str(path))
+        sock.sendall(json.dumps({"op": op, **args}).encode() + b"\n")
+        with sock.makefile() as reader:
+            reply = json.loads(reader.readline())
+    if not reply["ok"]:
+        raise Refused(reply["error"])
+    return reply["value"]
+
+
+def serve(realm):
+    broker = Broker(realm)
+    hold = open(realm.state / "broker.lock", "w", encoding="utf-8")
+    try:
+        fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise Refused(f"a broker for {realm.name} is already running") from None
+    with Server(realm.socket, broker) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        while True:
+            broker.reap()
+            time.sleep(10)
