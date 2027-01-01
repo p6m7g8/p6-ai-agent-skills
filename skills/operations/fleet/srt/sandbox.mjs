@@ -43,11 +43,24 @@ await SandboxManager.initialize(config);
 const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
 // The last act inside the sandbox is to kill all that is left in it, and that includes this shell. The exit code
 // goes out first on a pipe the command never holds. No code on the pipe means the run failed.
-const LAST_ACT = '"$@" 3>&-; echo $? >&3; kill -9 -1';
+// `kill -1` reaches everything this user may signal, so it must never run where the sandbox does not hold it in. The
+// test is whether this program, which is outside, can be signalled. A cancelled job goes the same way.
+const LAST_ACT = [
+  `end() { kill -0 ${process.pid} 2>/dev/null || kill -9 -1; exit 1; }`,
+  "trap end TERM INT HUP",
+  '"$@" 3>&- <&0 &',
+  "wait $!; code=$?",
+  `kill -0 ${process.pid} 2>/dev/null || echo $code >&3`,
+  "end",
+].join("\n");
 const wrapped = await SandboxManager.wrapWithSandbox(
   ["/bin/bash", "-c", LAST_ACT, "fleet", ...argv].map(quote).join(" "),
 );
 // If a new runtime version changes its profile, refuse to run rather than run without the denials.
+// One signal rule, and it covers this sandbox only. See LAST_ACT.
+if (wrapped.split("(allow signal").length !== 2 || !wrapped.includes("(allow signal (target same-sandbox))")) {
+  stop("sandbox profile changed; signals may reach outside");
+}
 const hardened = SWAPS.reduce((text, [stock, ours]) => {
   if (text.split(stock).length !== 2) stop("sandbox profile changed; extra denials cannot be added");
   return text.replace(stock, ours);
