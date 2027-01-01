@@ -10,11 +10,11 @@ from .test_flow import pack
 
 from fleet import board, broker, config, ledger, runner
 
-SECRET = "SECRET-PROMPT-TEXT"
+PRIVATE_TEXT = "private-prompt-text"
 
 
 def plan(*steps):
-    return json.dumps({"jobs": [{"title": "t", "prompt": SECRET, **step} for step in steps]})
+    return json.dumps({"jobs": [{"title": "t", "prompt": PRIVATE_TEXT, **step} for step in steps]})
 
 
 def event(kind, **more):
@@ -44,7 +44,7 @@ class BoardTest(RealmCase):
         self.assertIn("#2 work     queued    Add the view", text)
         self.assertIn("#3 work     queued    Second   needs #2", text)
         self.assertIn(f"#4 research held      Ask the web   fleet accept alpha 4  or  fleet cancel alpha 4", text)
-        self.assertNotIn(SECRET, text)
+        self.assertNotIn(PRIVATE_TEXT, text)
         self.assertNotIn('"jobs"', text)
 
     def test_a_later_round_lists_the_jobs_that_came_back(self):
@@ -109,13 +109,13 @@ class BoardTest(RealmCase):
         self.assertEqual(board.short("a\x1b[31m\nb\u202e" + "x" * 200, 20), "a[31m bxxxxxxxxxxxx…")
 
     def test_held_content_is_not_printed(self):
-        held = self.b._add("lookup", "Look it up", SECRET + " answer", parent=self.goal)
-        self.b.db.execute("UPDATE jobs SET result = ? WHERE id = ?", (SECRET + " answer", held))
+        held = self.b._add("lookup", "Look it up", PRIVATE_TEXT + " answer", parent=self.goal)
+        self.b.db.execute("UPDATE jobs SET result = ? WHERE id = ?", (PRIVATE_TEXT + " answer", held))
         self.b._set(held, "held", "x")
         watch = board.Watch(self.realm)
         text = "\n".join(watch.poll())
         self.assertIn(f"#{held} held   fleet accept alpha {held}  or  fleet cancel alpha {held}", text)
-        self.assertNotIn(SECRET, text)
+        self.assertNotIn(PRIVATE_TEXT, text)
 
 
 class WatchTest(RealmCase):
