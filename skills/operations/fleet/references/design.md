@@ -45,6 +45,26 @@ worker's links.
 `tests/test_escape.py` tries to get through each one. If a new runtime version changes its profile, the fleet refuses
 to start until the added denials are checked again.
 
+These tests need a Mac, and CI runs on Linux, so CI skips them. Run them on a Mac before merging any change to
+`runner.py`, `sandbox.py`, `github_writer.py`, or `srt/`:
+
+```sh
+python3 -B -m unittest discover -s . -t .
+```
+
+## Writes
+
+A worker cannot write to any service. It leaves a request in a file, and then:
+
+1. Its final files become one new commit on top of what GitHub already has. Earlier versions of its files, and local
+   commits nobody published, are left behind. That commit, and the request, must pass the check.
+2. The gate accepts only the writes listed in `lib/fleet/gate.py`. Nothing there can send mail, merge, or delete.
+3. A person sees the exact payload, with every changed file listed, and says yes, unless the realm's
+   `allow` list covers it.
+4. One writer for each service runs it once. Only that writer reads that service's token.
+
+A yes lasts 30 minutes and fits one payload. If a writer dies halfway, the write becomes `unsure` and never reruns.
+
 ## Known limits
 
 - Both realms run as one macOS user. Code outside the sandbox could reach either realm's Keychain items.
@@ -52,4 +72,6 @@ to start until the added denials are checked again.
   one in each realm, can pass notes that way. Neither can read the other realm's files.
 - Programs in a job cannot use POSIX shared memory.
 - Each Claude can read its own login token from its environment.
+- A repo with a GitHub destination starts each job from `origin/HEAD`, so local unpublished work is not seen.
+- Commits the fleet makes are not signed.
 - Anything a job can read is sent to the Claude API.

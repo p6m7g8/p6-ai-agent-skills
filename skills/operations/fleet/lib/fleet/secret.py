@@ -1,0 +1,31 @@
+"""Each realm's tokens, in the macOS Keychain. Never printed, logged, or put in an argument."""
+import subprocess
+
+from .sandbox import SandboxError
+
+HELP = {
+    "claude": "In another window run `claude setup-token`, then paste the token here. It is not shown.",
+    "github": "Paste a fine-grained GitHub token limited to this realm's repos, with Contents and Pull requests"
+              " set to read and write and nothing else. It is not shown.",
+}
+
+
+def store(realm, what):
+    """The Keychain tool asks for the value itself, so it never passes through this program."""
+    subprocess.run(["security", "add-generic-password", "-U", "-s", realm.keychain_service(what), "-a", realm.name,
+                    "-w"], check=True)
+
+
+def read(realm, what) -> str:
+    found = subprocess.run(["security", "find-generic-password", "-s", realm.keychain_service(what), "-a", realm.name,
+                            "-w"], capture_output=True, text=True)
+    if found.returncode or not found.stdout.strip():
+        raise SandboxError(f"no {what} login for {realm.name}; run: fleet login {realm.name} {what}")
+    return found.stdout.strip()
+
+
+def have(realm, what) -> bool:
+    try:
+        return bool(read(realm, what))
+    except SandboxError:
+        return False

@@ -96,8 +96,24 @@ class Gate:
                        decided=time.time(), decider=str(by), expires=time.time() + ASK_FOR)
             return self.write(write_id)["state"]
 
-    def claim_write(self, group):
+    def claim_write(self, group, wait=0.0):
         """Hand an approved write to its writer. This happens once, even if the writer then dies."""
+        return self._until(lambda: self._claim_write(group), wait)
+
+    def _until(self, look, wait):
+        """Look now, then again after each change, for up to `wait` seconds."""
+        deadline = time.monotonic() + min(float(wait), 60)
+        with self.ready:
+            while True:
+                found, left = look(), deadline - time.monotonic()
+                if found or left <= 0:
+                    return found
+                self.ready.wait(left)
+
+    def _claim_write(self, group):
+        ready = "SELECT 1 FROM writes WHERE state = 'approved' AND action LIKE ?"
+        if not self.db.execute(ready, (group + ".%",)).fetchone():
+            return None
         with self.change():
             row = self.db.execute("SELECT * FROM writes WHERE state = 'approved' AND action LIKE ? ORDER BY id LIMIT 1",
                                   (group + ".%",)).fetchone()
@@ -127,8 +143,11 @@ class Gate:
                                        (now - 600,)).fetchall():
                 self._move(row["id"], "unsure", "the writer went silent; check by hand, it will not run again")
 
-    def untold(self):
+    def untold(self, wait=0.0):
         """Writes whose latest state the person has not been told about."""
+        return self._until(self._untold, wait)
+
+    def _untold(self):
         with self.lock:
             codes = {"asked": 1, "approved": 2, "running": 2}
             rows = self.db.execute("SELECT * FROM writes ORDER BY id DESC LIMIT 50").fetchall()

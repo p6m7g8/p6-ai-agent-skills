@@ -33,7 +33,7 @@ class ConfigTest(RealmCase):
     def test_realms_share_no_state(self):
         other = config.parse({**RAW, "name": "beta"})
         self.assertFalse(self.realm.state.is_relative_to(other.state))
-        self.assertNotEqual(self.realm.keychain_service, other.keychain_service)
+        self.assertNotEqual(self.realm.keychain_service("claude"), other.keychain_service("claude"))
 
 
 class PublicRepoTest(unittest.TestCase):

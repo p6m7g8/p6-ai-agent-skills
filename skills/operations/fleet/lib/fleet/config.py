@@ -45,9 +45,8 @@ class Realm:
     def db(self) -> Path:
         return self.state / "ledger.db"
 
-    @property
-    def keychain_service(self) -> str:
-        return f"fleet-{self.name}-claude"
+    def keychain_service(self, what: str) -> str:
+        return f"fleet-{self.name}-{what}"
 
 
 def config_path(name: str) -> Path:
