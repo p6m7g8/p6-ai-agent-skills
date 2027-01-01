@@ -145,12 +145,13 @@ class EscapeTest(RealmCase):
         lines = text[begin:end] + '].join("\\n"); console.log(LAST_ACT)'
         script = subprocess.run(["node", "-e", lines], capture_output=True, text=True, check=True).stdout
         log = self.tmp / "kills"
-        for can_signal, wanted in ((0, False), (1, True)):
+        for answer, wanted in (("", False), ("No such process", False), ("Operation not permitted", True)):
             log.write_text("")
-            fake = f'kill() {{ echo "$*" >> {log}; [ "$1" = -0 ] && return {can_signal}; return 0; }}\n'
+            fake = (f'kill() {{ echo "$*" >> {log}; [ "$1" = -0 ] || return 0; echo "{answer}" >&2; '
+                    f'[ -z "{answer}" ]; }}\n')
             subprocess.run(["/bin/bash", "-c", fake + script, "x", "/usr/bin/true"], check=False,
                            stderr=subprocess.DEVNULL)
-            self.assertEqual("-9 -1" in log.read_text(), wanted)
+            self.assertEqual("-9 -1" in log.read_text(), wanted, answer)
 
     def test_no_shared_memory_or_system_log(self):
         name = f"/fleet{os.getpid()}"
