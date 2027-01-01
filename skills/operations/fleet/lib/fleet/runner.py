@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import threading
@@ -127,7 +128,10 @@ def run_claude(realm, job, box, ask, token):
     """Returns (ok, result, cost, session)."""
     web = job["kind"] == "research"
     role = "researcher" if web else broker.KINDS[job["kind"]]
-    argv = sandbox.claude_argv(job["model"], realm.job_budget_usd, (ROLES / f"{role}.md").read_text(), web)
+    # The role goes in a file, not on the command line: software that inspects command lines may kill the program.
+    brief = box / "role.md"
+    shutil.copyfile(ROLES / f"{role}.md", brief)
+    argv = sandbox.claude_argv(job["model"], realm.job_budget_usd, brief, web)
     with open(box.with_suffix(box.suffix + ".err"), "w", encoding="utf-8") as errors:
         proc = sandbox.popen(realm, box, argv, token, web, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
                              text=True, start_new_session=True)

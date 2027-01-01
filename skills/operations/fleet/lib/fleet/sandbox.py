@@ -86,7 +86,7 @@ def popen(realm, box: Path, argv: list, token: str = "", web=False, **more) -> s
     return subprocess.Popen(command(realm, box, argv, web), cwd=box / "work", env=environment(box, token), **more)
 
 
-def claude_argv(model: str, budget: float, system: str, web=False) -> list:
+def claude_argv(model: str, budget: float, role: Path, web=False) -> list:
     """Web search runs on Claude's side, so it needs no new host. What is searched for does leave, though.
 
     With web, search is the only tool: no shell, and no files.
@@ -98,4 +98,4 @@ def claude_argv(model: str, budget: float, system: str, web=False) -> list:
             "--output-format", "stream-json", "--verbose", "--max-budget-usd", str(budget),
             "--setting-sources", "", "--strict-mcp-config",
             *(("--tools", "WebSearch") if web else ("--disallowedTools", DENIED_TOOLS)),
-            "--append-system-prompt", system]
+            "--append-system-prompt-file", str(role)]
