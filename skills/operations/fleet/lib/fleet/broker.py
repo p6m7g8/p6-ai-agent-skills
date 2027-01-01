@@ -421,7 +421,8 @@ class Broker(Gate):
             # By a later round the dispatcher has read private results and strangers' words, so even `free` asks.
             if kind == "research" and (self.realm.research == "ask" or job["round"]):
                 self._set(ids[-1], "held", "a model wrote this web question; a person must accept it")
-        self.db.execute("UPDATE jobs SET round = round + 1, base = attempt, result = '', feedback = '', reasons = '[]' WHERE id = ?",
+        self.db.execute("UPDATE jobs SET round = round + 1, base = attempt, result = '', feedback = '', "
+                        "reasons = '[]' WHERE id = ?",
                         (job["id"],))
         self._set(job["id"], "queued", f"planned {len(ids)} jobs; comes back when they end")
 

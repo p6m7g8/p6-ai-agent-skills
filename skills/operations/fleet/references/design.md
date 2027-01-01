@@ -120,8 +120,8 @@ Claude runs with permission prompts off, so the sandbox is the boundary. It wrap
 
 When a job ends, everything left in its sandbox is killed. A finished job's work is packed once, from inside its
 sandbox. The checker, later jobs, and `fleet get` read only that archive, and nothing outside a sandbox follows a
-worker's links. It is written under a temporary name (`ID.N.part`) and renamed once whole, so a retry never reads half of
-one. A `work` attempt that stopped at the job budget is packed too, best effort, so its progress is kept.
+worker's links. It is written under a temporary name (`ID.N.part`) and renamed once whole, so a retry never reads
+half of one. A `work` attempt that stopped at the job budget is packed too, best effort, so its progress is kept.
 
 A retry of a `work` job starts from the newest earlier attempt that left an archive, restored with `.git` and never
 touched by git outside a sandbox (a resumed start writes nothing through its paths). An attempt with no archive, or a

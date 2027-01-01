@@ -150,7 +150,8 @@ class PartTest(RealmCase):
         box = self.tmp / "58.1"
         (box / "work").mkdir(parents=True)
         (box / "work/f").write_text("data")
-        with mock.patch.object(handover.sandbox, "popen", lambda realm, box, argv, **how: subprocess.Popen(argv, **how)):
+        with mock.patch.object(handover.sandbox, "popen",
+                               lambda realm, box, argv, **how: subprocess.Popen(argv, **how)):
             handover.save(None, box, **more)
         return box
 
