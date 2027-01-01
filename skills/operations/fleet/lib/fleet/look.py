@@ -4,12 +4,12 @@ import re
 import unicodedata
 
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-FANCY = {"running": "●", "queued": "○", "checking": "◐", "review": "◆", "held": "■", "stalled": "▲", "failed": "✖",
-         "done": "✔", "cancelled": "⊘"}
-PLAIN = {"running": "*", "queued": ".", "checking": "~", "review": "?", "held": "=", "stalled": "!", "failed": "x",
-         "done": "+", "cancelled": "-"}
-STYLE = {"running": "good", "checking": "info", "queued": "", "review": "bad", "held": "bad", "stalled": "bad",
-         "failed": "bad", "done": "dim", "cancelled": "dim"}
+FANCY = {"running": "●", "queued": "○", "checking": "◐", "underway": "◑", "waiting": "◌", "review": "◆", "held": "■",
+         "stalled": "▲", "failed": "✖", "done": "✔", "cancelled": "⊘"}
+PLAIN = {"running": "*", "queued": ".", "checking": "~", "underway": ">", "waiting": ":", "review": "?", "held": "=",
+         "stalled": "!", "failed": "x", "done": "+", "cancelled": "-"}
+STYLE = {"running": "good", "checking": "info", "queued": "", "underway": "info", "waiting": "dim", "review": "bad",
+         "held": "bad", "stalled": "bad", "failed": "bad", "done": "dim", "cancelled": "dim"}
 # 256 colors are fixed palette numbers (16 to 255), which themes rarely change: (text, background)
 PALETTE = {"bad": (203, -1), "good": (114, -1), "warn": (214, -1), "info": (117, -1), "title": (231, 24),
            "rule": (246, -1), "head": (117, -1), "dim": (248, -1), "name": (255, -1), "epic": (110, -1)}

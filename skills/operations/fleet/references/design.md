@@ -19,10 +19,16 @@ iTerm windows                             no window
 `queued`, `running`, `checking`, then `done`, `failed`, `cancelled`, or `review`. `review` means a person must look:
 the check never finished, or the job may have written something and must not simply run again.
 
+These are the stored states. `fleet top` and `fleet status` split a stored `queued` in three, for display only:
+`queued` is work that could run now but has no free worker, `underway` is a goal whose planned jobs are still open,
+and `waiting` is any other job that cannot start yet (it needs an earlier job, is blocked by one that ended badly, or
+the day budget is spent). The broker, the scheduler, and the ledger still see `queued`.
+
 A job whose needed job fails stays `queued` and says what blocks it. `fleet retry` on the failed job frees both.
 Cancelling a job also cancels the queued jobs that need it.
-`fleet top` shows why each queued job waits, using the same rule the broker uses to hand out work. It lists a worker
-that died on its own in red as `lost`, but not one closed by `fleet down` (no window left, no running job). Long
+`fleet top` shows why each job that is not ready waits, using the same rule the broker uses to hand out
+work. It lists a worker that died on its own in red as `lost`, but not one closed by `fleet down` (no window
+left, no running job). Long
 names and the workers row wrap, never cut. `done` and `cancelled` jobs go under RECENT, and so does a `failed` job
 once its goal has ended, or a day after it finished when it has no goal; `review` and `held` stay at the top.
 RECENT takes the lines the window has left, and the help bar is on its last line.

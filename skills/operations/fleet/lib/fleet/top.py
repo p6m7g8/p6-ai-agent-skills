@@ -9,8 +9,8 @@ from .launcher import Windows
 
 STALL = 60
 DAY = 86400
-ORDER = {"held": 0, "review": 0, "stalled": 1, "running": 2, "checking": 3, "queued": 4, "failed": 5, "done": 6,
-         "cancelled": 7}
+ORDER = {"held": 0, "review": 0, "stalled": 1, "running": 2, "checking": 3, "queued": 4, "underway": 5, "waiting": 6,
+         "failed": 7, "done": 8, "cancelled": 9}
 HELP = "r refresh   s sort   a all recent   up/down select   Enter go to window   q quit"
 
 
@@ -69,6 +69,7 @@ def snapshot(realm, now=None, is_alive=alive) -> dict:
         spent, done = ledger.spent_today(db), ledger.done_today(db)
         for job in jobs:
             job["why"] = ledger.waiting_for(db, job, realm.day_budget_usd) if job["state"] == "queued" else ""
+            job["state"] = ledger.shown_state(db, job, job["why"])
             if job["state"] == "failed":
                 job["recent"] = is_recent(db, job, now)
     finally:

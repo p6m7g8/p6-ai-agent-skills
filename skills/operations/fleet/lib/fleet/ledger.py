@@ -123,3 +123,13 @@ def waiting_for(db: sqlite3.Connection, job, day_budget: float) -> str:
     if left:
         return "waits for its jobs: " + ", ".join(f"#{n}" for n in left)
     return ""
+
+
+def shown_state(db: sqlite3.Connection, job, why: str) -> str:
+    """The state the views show for a stored one. `queued` stays only for work that could run now: a goal whose
+    planned jobs are open is `underway`, and any other job with a reason from `waiting_for` is `waiting`."""
+    if job["state"] != "queued":
+        return job["state"]
+    if job["kind"] == "plan" and still_open(db, job["id"]):
+        return "underway"
+    return "waiting" if why else "queued"
