@@ -105,6 +105,14 @@ def plan_windows(realm, args, have):
     return [(name, command) for name, command in plan.items() if name not in have]
 
 
+def asked_for(realm, args) -> set:
+    """Every window name `up` asks for, open already or not."""
+    names = {"top"}
+    for role, count in (("dispatcher", 1), ("worker", args.workers), ("checker", args.checkers)):
+        names.update(launcher.window_for(realm, args.epic, role, n)[0] for n in range(1, count + 1))
+    return names
+
+
 def up(realm, args):
     windows = launcher.Windows(realm)
     with windows.hold():  # the scaler cannot open windows between the plan and the opening
@@ -124,6 +132,7 @@ def open_all(realm, args, windows):
     if realm.lookups:
         background(realm, "reader")
     background(realm, "scaler")
+    windows.adopt(asked_for(realm, args))  # a window the scaler opened, asked for here, is now the user's
     for name, command in plan:
         windows.open(name, command)
     print(f"{realm.name}: {len(windows.all())} windows open")

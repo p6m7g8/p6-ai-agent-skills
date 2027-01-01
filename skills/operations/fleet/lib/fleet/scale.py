@@ -1,4 +1,5 @@
-"""Opens more dispatcher, worker, and checker windows when ready jobs wait. Plain code decides; it only reads."""
+"""Opens more dispatcher, worker, and checker windows when ready jobs wait, and closes the ones it opened when they
+have been idle for a while. Plain code decides; it reads the ledger, and changes only windows and their marks."""
 import sqlite3
 import subprocess
 import time
@@ -9,6 +10,7 @@ from .broker import KINDS
 EVERY = 10  # seconds between rounds; also how soon this notices that the broker has ended
 GRACE = 60  # seconds a new window may take to say hello; until then it counts as present
 FIRST_WAIT, LAST_WAIT = 60, 900  # seconds to wait after a failed open, doubling up to the last
+IDLE_AFTER = 10 * 60  # seconds a window the scaler opened must be seen without a job before it may close
 ROLES = ("dispatcher", "worker", "checker")
 
 
@@ -51,6 +53,63 @@ def decide(realm, names, live, busy, fresh, ready, running, spent):
     return opens
 
 
+def _in(pool, group, role):
+    return {n for n in pool if launcher.group_of(n) == group and launcher.role_of(n) == role}
+
+
+def shut(names, extras, live, busy, fresh, ready, opened, since, now):
+    """The extra windows to close, as (name, why): at most one for each group and role, the highest number first.
+
+    `since` is when each window last had a job, or was first seen without one. `opened` is the set of (group, role)
+    that got a window this round. A window the scaler did not open is never closed, and neither is one that would
+    leave fewer live windows than the user's own in its group and role.
+    """
+    names, live = set(names), set(live) & set(names)
+    mine = {n for n in set(extras) & names if launcher.role_of(n) in ROLES}
+    closes = []
+    for group, role in sorted({(launcher.group_of(n), launcher.role_of(n)) for n in mine}):
+        if (group, role) in ready or (group, role) in opened:
+            continue
+        floor = len(_in(names - set(extras), group, role))
+        alive = len(_in(live, group, role))
+
+        def number(name):
+            return int(name[len(name.rstrip("0123456789")):] or 0)
+
+        for name in sorted(_in(mine, group, role), key=number, reverse=True):
+            if name in busy or name in fresh or name not in since or now - since[name] < IDLE_AFTER:
+                continue
+            if name in live and alive - 1 < floor:
+                continue
+            closes.append((name, f"{'idle' if name in live else 'no live worker'} for {IDLE_AFTER // 60} minutes"))
+            break
+    return closes
+
+
+def note_idle(idle, names, busy, worked, now):
+    """Note when each window was first seen without a job; return when it last had one or was first seen.
+
+    A window that worked after that, as the ledger says (a job too short for two rounds to see), counts from then.
+    After a restart all are first seen now, which is the safe side.
+    """
+    for name in list(idle):
+        if name not in names or name in busy:
+            del idle[name]
+    for name in names - set(busy):
+        idle.setdefault(name, now)
+    return {name: max(first, worked.get(name, 0)) for name, first in idle.items()}
+
+
+def last_work(realm, since):
+    """{worker: when it last held a job} for jobs active since that time, from the ledger, read only."""
+    db = ledger.read_only(realm.db)
+    try:
+        return dict(db.execute("SELECT worker, MAX(COALESCE(beat, started)) FROM jobs WHERE worker != '' AND"
+                               " COALESCE(beat, started) >= ? GROUP BY worker", (since,)).fetchall())
+    finally:
+        db.close()
+
+
 def read(realm, is_alive=top.alive):
     """(ready, busy names, live names, running jobs, spent today) from the ledger, read only. All queued jobs count."""
     db = ledger.read_only(realm.db)
@@ -80,27 +139,53 @@ def track(waiting, names, live, now):
     return {n for n, since in waiting.items() if now - since < GRACE}
 
 
-def step(realm, windows, mem, say, now=None, look=read):
-    """One round. Holds windows.json from the first read to the last open, so `up` and `down` cannot interleave."""
+def back_off(mem, now, say, what, name, exc):
+    mem["until"], mem["wait"] = now + mem["wait"], min(mem["wait"] * 2, LAST_WAIT)
+    if not mem["failed"]:
+        say(f"scaler could not {what} {name} ({type(exc).__name__}); it will wait before it tries again")
+    mem["failed"] = True
+
+
+def step(realm, windows, mem, say, now=None, look=read, retire=None, worked=last_work):
+    """One round. Holds windows.json from the first read to the last change, so `up` and `down` cannot interleave.
+
+    `retire` asks the broker to refuse if the window's worker has a job, and otherwise to give it none. Only after
+    that does a window close.
+    """
     now = now or time.time()
     if now < mem["until"]:
         return
+    retire = retire or (lambda name: broker.call(realm.socket, "retire", name=name))
     with windows.hold():
-        names = windows.all()
+        names, marks = windows.all(), windows.extras()
         ready, busy, live, running, spent = look(realm)
         tracked = {n for n in names if launcher.role_of(n) in ROLES}
         fresh = track(mem["waiting"], tracked, live, now)
+        opened, idle = set(), mem.setdefault("idle", {})
         for name, command, why in decide(realm, names, live, busy, fresh, ready, running, spent):
-            try:
-                windows.open(name, command)
+            try:  # a new name is an extra; a dead window replaced under its name keeps what it was
+                windows.open(name, command, extra=name in marks or name not in names)
             except (OSError, subprocess.TimeoutExpired) as exc:
-                mem["until"], mem["wait"] = now + mem["wait"], min(mem["wait"] * 2, LAST_WAIT)
-                if not mem["failed"]:
-                    say(f"scaler could not open {name} ({type(exc).__name__}); it will wait before it tries again")
-                mem["failed"] = True
-                return
-            mem["waiting"][name], mem["failed"], mem["wait"] = now, False, FIRST_WAIT
+                return back_off(mem, now, say, "open", name, exc)
+            mem["waiting"][name], idle[name], mem["failed"], mem["wait"] = now, now, False, FIRST_WAIT
+            opened.add((launcher.group_of(name), launcher.role_of(name)))
             say(f"scaler opened {name}: {why}")
+        args = (names, marks, live, busy, fresh, ready, opened)
+        closes = shut(*args, note_idle(idle, tracked, busy, {}, now), now)
+        if closes:  # the ledger is asked about recent work only when a window is about to close
+            closes = shut(*args, note_idle(idle, tracked, busy, worked(realm, now - IDLE_AFTER), now), now)
+        for name, why in closes:
+            try:
+                retire(name)
+            except broker.Refused:  # a job, or a broker that does not know the op: leave it, and look again later
+                idle.pop(name, None)
+                continue
+            try:
+                windows.close(name)
+            except subprocess.TimeoutExpired as exc:  # still listed, so a later round closes it or replaces it
+                return back_off(mem, now, say, "close", name, exc)
+            mem["failed"], mem["wait"] = False, FIRST_WAIT
+            say(f"scaler closed {name}: {why}")
 
 
 def loop(realm):

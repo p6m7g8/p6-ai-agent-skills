@@ -284,6 +284,11 @@ def loop(realm, name, role, epic=""):
                 step(realm, name, role, ask, token, epic=epic)
             except OSError:
                 time.sleep(2)  # broker restarting
+            except broker.Refused as exc:
+                if str(exc) != broker.RETIRED:
+                    raise
+                print(f"{name}: retired by the scaler; ending", flush=True)
+                break
     except KeyboardInterrupt:
         pass
     finally:

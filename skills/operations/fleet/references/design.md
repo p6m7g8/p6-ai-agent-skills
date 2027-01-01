@@ -93,7 +93,7 @@ and opens more dispatchers, workers, and checkers when ready jobs wait. Plain co
 
 - It works per group (epic, or none) and role, and only in a group that already has windows. It never reopens a group
   closed by
-  `fleet down --epic`. Extra windows stay open until `fleet down`.
+  `fleet down --epic`.
 - A dispatcher window is opened when ready goals (kind `plan`) wait and no dispatcher in that group is idle. A goal that
   waits for its own jobs is not ready. Two dispatchers in one group are safe: the broker gives each goal to one of them
   at a time through its lease, and each window is titled by its own number (`board.py` is read-only and keeps no shared
@@ -103,6 +103,26 @@ and opens more dispatchers, workers, and checkers when ready jobs wait. Plain co
   `job_budget_usd` for each running job, each idle window with work, and each new window fits.
 - A window with no live worker is replaced under its own name. A new window has 60 seconds to say hello.
 - If opening fails, it waits longer and notes it once. `windows.hold` keeps `up`, `down`, and it apart.
+
+### Closing
+
+- It closes only a window it opened as an extra. The names are kept in `extras.json`, beside `windows.json`, so a
+  restart of the scaler keeps them. A window with no mark is never closed. `up` asking for an extra's name, `down`,
+  and any close remove the mark. A dead window the scaler replaces under its name stays what it was.
+- An extra closes after 10 minutes (`IDLE_AFTER`) in which the scaler saw it without a job. A job resets the time, and
+  so does recent work in the ledger, for a job too short for two rounds to see. After a restart the time starts again.
+  An extra with no live worker closes after the same time, as it takes up a place under `max_workers`.
+- It never closes below what the user started: the windows with no mark, for each group and role, and a dead one of
+  them does not count as live. It does not close in a group and role that has ready jobs, in a window's grace period,
+  or in a round that opened a window for that group and role. It closes at most one for each group and role in a round,
+  the highest number first. So it does not open and close in a loop.
+- It first asks the broker to `retire` the worker. The broker refuses if that worker has a running job. Otherwise it
+  gives that name no more jobs, even to a claim that is already waiting, until the next `hello` for the name. The
+  window closes only after that. A retired worker ends cleanly. If the broker refuses, or is an older one that does not
+  know `retire`, the window stays open and the scaler asks again after another idle time. It notes each close once:
+  `scaler closed worker2: idle for 10 minutes`.
+- If osascript times out, the window stays listed. The scaler waits as it does for a failed open and notes it once.
+  An osascript error is taken as the window being gone already.
 
 ## Walls
 

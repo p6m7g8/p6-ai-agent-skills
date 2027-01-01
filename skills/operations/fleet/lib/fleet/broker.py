@@ -23,6 +23,7 @@ MAX_ROUNDS = 3  # plans for one goal; after the last one its dispatcher can only
 MAX_HELD = 20
 MAX_REASONS = 6
 MAX_LINE = 1_000_000
+RETIRED = "this worker was retired"
 EPIC = re.compile(r"^[a-z][a-z0-9-]{1,19}$")
 
 
@@ -69,6 +70,7 @@ class Broker(Gate):
         self.db = ledger.connect(realm.db)
         self.lock, self.stop = threading.RLock(), threading.Event()
         self.ready = threading.Condition(self.lock)
+        self.retired = set()  # workers that get no more jobs, until their next hello
 
     @contextlib.contextmanager
     def change(self):
@@ -187,7 +189,7 @@ class Broker(Gate):
             raise Refused(f"unknown role {role!r}")
         deadline = time.monotonic() + min(float(wait), 60)
         while True:
-            with self.change_if_any(role, epic) as job:
+            with self.change_if_any(role, epic, worker) as job:
                 if job:
                     lease, now = secrets.token_hex(16), time.time()
                     self.db.execute(
@@ -227,8 +229,10 @@ class Broker(Gate):
         return found
 
     @contextlib.contextmanager
-    def change_if_any(self, role, epic):
+    def change_if_any(self, role, epic, worker=""):
         with self.lock:
+            if worker in self.retired:  # checked every time round, with the lock held, so no job slips in
+                raise Refused(RETIRED)
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 yield self._pick(role, epic)
@@ -491,6 +495,20 @@ class Broker(Gate):
         with self.change():
             self.db.execute("INSERT OR REPLACE INTO workers VALUES (?, ?, ?, ?, ?, ?)",
                             (name, role, pid, window, time.time(), epic))
+            self.retired.discard(name)
+
+    def retire(self, name):
+        """Refuse if this worker has a running job; otherwise it gets no more jobs until its next hello.
+
+        The scaler calls this before it closes a window. It is one step under the lock, so a claim cannot slip in.
+        """
+        if not name or not isinstance(name, str):
+            raise Refused("a worker name is required")
+        with self.ready:
+            if self.db.execute("SELECT 1 FROM jobs WHERE state = 'running' AND worker = ?", (name,)).fetchone():
+                raise Refused(f"{name} has a running job")
+            self.retired.add(name)
+            self.ready.notify_all()  # a claim that is already waiting looks again
 
     def goodbye(self, name):
         with self.change():
@@ -499,7 +517,8 @@ class Broker(Gate):
 
 ADMIN_OPS = {"submit", "claim", "beat", "finish", "cancel", "retry", "offer",
              "accept", "note", "hello", "goodbye", "job", "write", "decide",
-             "claim_write", "finish_write", "outcomes", "untold", "told", "alerts", "delivered", "quit"}
+             "claim_write", "finish_write", "outcomes", "untold", "told", "alerts", "delivered", "quit",
+             "retire"}
 
 
 class Handler(socketserver.StreamRequestHandler):

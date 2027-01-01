@@ -103,10 +103,12 @@ class Windows:
     """Remembers the windows this fleet opened, so it never touches any other.
 
     up, down, and the scaler hold `hold()` from first read to last change. Its file is not `*.lock` (see wait_gone).
+    extras.json lists the names the scaler opened as extras. Only those may be closed by the scaler.
     """
 
     def __init__(self, realm, run=osascript):
         self.realm, self.run, self.path = realm, run, realm.state / "windows.json"
+        self.marks = realm.state / "extras.json"
         self.depth = 0
 
     @contextlib.contextmanager
@@ -130,18 +132,41 @@ class Windows:
         except FileNotFoundError:
             return {}
 
-    def _save(self, windows):
-        temp = self.path.with_suffix(".tmp")
+    def extras(self) -> set:
+        """Names the scaler opened as extras. A missing or unreadable file means none: then nothing can close."""
+        try:
+            found = json.loads(self.marks.read_text())
+        except (FileNotFoundError, ValueError):
+            return set()
+        return {n for n in found if isinstance(n, str)} if isinstance(found, list) else set()
+
+    def _save(self, windows, path=None):
+        path = path or self.path
+        temp = path.with_suffix(".tmp")
         temp.write_text(json.dumps(windows))
         temp.chmod(0o600)
-        os.replace(temp, self.path)
+        os.replace(temp, path)
 
-    def open(self, name, command):
+    def _mark(self, add=(), drop=()):
+        """Change the marks; call it only while holding `hold()`."""
+        old = self.extras()
+        new = (old | set(add)) - set(drop)
+        if new != old:
+            self._save(sorted(new), self.marks)
+
+    def adopt(self, names):
+        """Make these windows the user's, for `up` asking for a name the scaler opened. The scaler never closes them."""
+        with self.hold():
+            self._mark(drop=names)
+
+    def open(self, name, command, extra=False):
+        """Open a window. Only an `extra` one is marked for the scaler to close; any other drops an old mark."""
         if not SAFE.fullmatch(command) or not SAFE.fullmatch(name):
             raise ValueError("window commands may hold only plain words and paths")
         with self.hold():
             window = int(self.run(OPEN, window_title(self.realm, name), "exec " + command, *self.realm.color))
             self._save({**self.all(), name: window})
+            self._mark(add=[name] if extra else (), drop=() if extra else [name])
         return window
 
     def focus(self, name):
@@ -157,5 +182,6 @@ class Windows:
                 self.run(CLOSE, windows[name])
             except OSError:
                 pass  # already closed by hand
+            self._mark(drop=[name])  # a name used again never inherits an old mark
             del windows[name]
             self._save(windows)

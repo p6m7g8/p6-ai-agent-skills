@@ -48,7 +48,8 @@ Run `bin/fleet` from this folder.
 | Stop | `fleet down REALM` |
 
 About the Open the windows row: `--workers` and `--checkers` are how many to start with, and the fleet opens more
-dispatchers, workers, and checkers when ready jobs wait, up to `max_workers` and the day budget.
+dispatchers, workers, and checkers when ready jobs wait, up to `max_workers` and the day budget. It closes the ones it
+opened after 10 idle minutes, and never one with a job or one you started.
 
 `fleet top REALM` and `fleet decide` are tools for people, as is `--direct`, which sends one job to a worker with no
 dispatcher. Main uses none of them.

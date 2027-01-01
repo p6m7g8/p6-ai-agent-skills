@@ -184,3 +184,313 @@ class ReadTest(RealmCase):
         ready, busy, live, running, spent = scale.read(self.realm)
         self.assertEqual(len(ready[("", "worker")]), 206)
         self.assertEqual((live, running, busy), ({"worker1"}, 0, set()))
+
+
+class LastWorkTest(RealmCase):
+    def test_a_worker_that_took_a_job_lately_is_seen(self):
+        self.realm = realm_with()
+        b = broker.Broker(self.realm)
+        self.addCleanup(b.db.close)
+        b.submit("a", "x")
+        b.claim("worker2", "worker")
+        got = scale.last_work(self.realm, time.time() - 60)
+        self.assertEqual(list(got), ["worker2"])
+        self.assertEqual(scale.last_work(self.realm, time.time() + 60), {})
+
+
+class ShutTest(RealmCase):
+    """What to close is a plain function of what the scaler saw."""
+
+    def go(self, names, extras, live, busy=(), fresh=(), ready=None, opened=(), now=10_000, since=None):
+        since = {n: 0 for n in names} if since is None else since
+        return scale.shut(set(names), set(extras), set(live), set(busy), set(fresh), ready or {}, set(opened),
+                          since, now)
+
+    NAMES = ["top", "dispatcher1", "worker1", "worker2", "worker3", "checker1"]
+
+    def test_the_idle_time_is_ten_minutes(self):
+        self.assertEqual(scale.IDLE_AFTER, 600)
+        live = ["worker1", "worker2", "worker3"]
+        self.assertEqual(self.go(self.NAMES, ["worker2"], live, now=599), [])
+        self.assertEqual(self.go(self.NAMES, ["worker2"], live, now=600),
+                         [("worker2", "idle for 10 minutes")])
+
+    def test_only_a_marked_window_closes(self):
+        live = ["worker1", "worker2", "worker3", "dispatcher1", "checker1"]
+        self.assertEqual(self.go(self.NAMES, [], live), [])
+        self.assertEqual([n for n, _ in self.go(self.NAMES, ["worker3"], live)], ["worker3"])
+
+    def test_the_highest_number_goes_first_and_only_one_for_each_group_and_role(self):
+        names = [*self.NAMES, "worker10", "search.worker1", "search.worker2", "checker2"]
+        extras = ["worker2", "worker3", "worker10", "search.worker2", "checker2"]
+        got = self.go(names, extras, names)
+        self.assertEqual(sorted(n for n, _ in got), ["checker2", "search.worker2", "worker10"])
+
+    def test_a_busy_window_a_fresh_one_and_a_group_with_ready_jobs_stay(self):
+        live = ["worker1", "worker2", "worker3"]
+        self.assertEqual(self.go(self.NAMES, ["worker2", "worker3"], live, busy=["worker3"]),
+                         [("worker2", "idle for 10 minutes")])
+        self.assertEqual(self.go(self.NAMES, ["worker3"], live, fresh=["worker3"]), [])
+        self.assertEqual(self.go(self.NAMES, ["worker3"], live, ready={("", "worker"): [4]}), [])
+        self.assertEqual(self.go(self.NAMES, ["worker3"], live, opened=[("", "worker")]), [])
+        self.assertEqual(len(self.go(self.NAMES, ["worker3"], live, ready={("", "checker"): [4]})), 1)
+
+    def test_it_never_goes_below_what_the_user_started_counting_live_windows(self):
+        extras = ["worker2"]
+        self.assertEqual(self.go(["worker1", "worker2"], extras, ["worker2"]), [])  # the user's worker1 is dead
+        self.assertEqual(len(self.go(["worker1", "worker2"], extras, ["worker1", "worker2"])), 1)
+        got = self.go(["worker1", "worker2", "worker3"], ["worker3"], ["worker2", "worker3"])
+        self.assertEqual(got, [])  # the user's worker1 is dead, so worker3 must stay
+
+    def test_a_dead_extra_closes_after_the_same_time(self):
+        self.assertEqual(self.go(self.NAMES, ["worker2"], ["worker1"], now=599), [])
+        self.assertEqual(self.go(self.NAMES, ["worker2"], ["worker1"], now=600),
+                         [("worker2", "no live worker for 10 minutes")])
+
+    def test_note_idle_counts_from_the_first_sight_the_last_job_or_the_last_work(self):
+        idle = {}
+        self.assertEqual(scale.note_idle(idle, {"worker2"}, set(), {}, 1000), {"worker2": 1000})
+        self.assertEqual(scale.note_idle(idle, {"worker2"}, set(), {}, 1010), {"worker2": 1000})
+        self.assertEqual(scale.note_idle(idle, {"worker2"}, {"worker2"}, {}, 1020), {})  # a job resets it
+        self.assertEqual(scale.note_idle(idle, {"worker2"}, set(), {}, 1030), {"worker2": 1030})
+        self.assertEqual(scale.note_idle(idle, {"worker2"}, set(), {"worker2": 1035}, 1040), {"worker2": 1035})
+        self.assertEqual(scale.note_idle(idle, set(), set(), {}, 1050), {})  # gone from the windows
+
+
+class CloseTest(RealmCase):
+    """Rounds of the scaler that close windows, with no real windows and no real broker."""
+
+    def setUp(self):
+        super().setUp()
+        self.realm = realm_with(max_workers=5)
+        self.realm.state.mkdir(parents=True)
+        self.calls, self.said, self.retired, self.boom, self.refuse = [], [], [], None, None
+        self.worked, self.asked = {}, []
+        self.windows = launcher.Windows(self.realm, run=self.osa)
+        self.windows._save({"dispatcher1": 1, "worker1": 2, "checker1": 3, "worker2": 4})
+        self.windows._save(["worker2"], self.windows.marks)
+        self.mem = {"waiting": {}, "until": 0, "wait": scale.FIRST_WAIT, "failed": False}
+        self.seen = ({}, set(), {"dispatcher1", "worker1", "checker1", "worker2"}, 0, 0.0)
+
+    def osa(self, script, *args):
+        if self.boom and script == launcher.CLOSE:
+            raise self.boom
+        self.calls.append((script, *args))
+        return str(100 + len(self.calls))
+
+    def retire(self, name):
+        if self.refuse:
+            raise self.refuse
+        self.retired.append(name)
+
+    def look(self, realm):
+        return self.seen
+
+    def ledger(self, realm, since):
+        self.asked.append(since)
+        return self.worked
+
+    def step(self, now, windows=None, mem=None):
+        scale.step(self.realm, windows or self.windows, self.mem if mem is None else mem, self.said.append, now,
+                   look=self.look, retire=self.retire, worked=self.ledger)
+
+    def closed(self):
+        return [c for c in self.calls if c[0] == launcher.CLOSE]
+
+    def test_an_extra_closes_after_the_idle_time_and_not_before(self):
+        self.step(1000)
+        self.step(1000 + scale.IDLE_AFTER - 10)
+        self.assertEqual(self.closed(), [])
+        self.assertEqual(self.asked, [])  # the ledger is not read while nothing is about to close
+        self.step(1000 + scale.IDLE_AFTER)
+        self.assertEqual(self.closed(), [(launcher.CLOSE, 4)])
+        self.assertEqual(self.retired, ["worker2"])
+        self.assertNotIn("worker2", self.windows.all())
+        self.assertEqual(self.windows.extras(), set())
+        self.assertEqual(self.said, ["scaler closed worker2: idle for 10 minutes"])
+
+    def test_a_job_resets_the_clock(self):
+        self.step(1000)
+        self.seen = ({}, {"worker2"}, self.seen[2], 1, 0.0)
+        self.step(1500)
+        self.seen = ({}, set(), self.seen[2], 0, 0.0)
+        self.step(1510)
+        self.step(1000 + scale.IDLE_AFTER + 10)
+        self.assertEqual(self.closed(), [])
+        self.step(1510 + scale.IDLE_AFTER)
+        self.assertEqual(len(self.closed()), 1)
+
+    def test_recent_work_in_the_ledger_resets_the_clock_too(self):
+        self.step(1000)
+        self.worked = {"worker2": 1000 + scale.IDLE_AFTER - 5}  # a job that began and ended between two rounds
+        self.step(1000 + scale.IDLE_AFTER)
+        self.assertEqual(self.closed(), [])
+        self.assertEqual(self.asked, [1000])
+        self.step(1000 + 2 * scale.IDLE_AFTER - 5)
+        self.assertEqual(len(self.closed()), 1)
+
+    def test_a_window_the_user_started_or_with_no_mark_never_closes(self):
+        self.windows._save([], self.windows.marks)
+        self.step(1000)
+        self.step(1000 + 10 * scale.IDLE_AFTER)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.retired, [])
+        self.assertEqual(len(self.windows.all()), 4)
+
+    def test_a_window_with_a_job_never_closes(self):
+        self.seen = ({}, {"worker2"}, self.seen[2], 1, 0.0)
+        self.step(1000)
+        self.step(1000 + 10 * scale.IDLE_AFTER)
+        self.assertEqual(self.calls, [])
+
+    def test_the_floor_holds_when_a_window_the_user_started_is_dead(self):
+        self.seen = ({}, set(), {"dispatcher1", "checker1", "worker2"}, 0, 0.0)  # the user's worker1 is dead
+        self.step(1000)
+        self.step(1000 + 2 * scale.IDLE_AFTER)
+        self.assertEqual(self.closed(), [])
+        self.assertIn("worker2", self.windows.all())
+
+    def test_ready_work_blocks_closing_then_it_goes(self):
+        self.seen = ({("", "worker"): [7]}, set(), self.seen[2], 0, 0.0)
+        self.step(1000)
+        self.step(1000 + 2 * scale.IDLE_AFTER)
+        self.assertEqual(self.calls, [])
+        self.seen = ({}, set(), self.seen[2], 0, 0.0)
+        self.step(1000 + 2 * scale.IDLE_AFTER + 10)
+        self.assertEqual(len(self.closed()), 1)
+
+    def test_a_dead_extra_closes_after_the_same_time(self):
+        self.seen = ({}, set(), {"dispatcher1", "worker1", "checker1"}, 0, 0.0)
+        self.step(1000)
+        self.step(1000 + scale.IDLE_AFTER - 10)
+        self.assertEqual(self.closed(), [])
+        self.step(1000 + scale.IDLE_AFTER)
+        self.assertEqual(self.said, ["scaler closed worker2: no live worker for 10 minutes"])
+
+    def test_one_window_for_each_group_and_role_in_a_round_highest_first(self):
+        self.windows._save({**self.windows.all(), "worker3": 5, "worker4": 6})
+        self.windows._save(["worker2", "worker3", "worker4"], self.windows.marks)
+        self.seen = ({}, set(), {*self.seen[2], "worker3", "worker4"}, 0, 0.0)
+        self.step(1000)
+        self.step(1000 + scale.IDLE_AFTER)
+        self.assertEqual(self.retired, ["worker4"])
+        self.step(1000 + scale.IDLE_AFTER + 10)
+        self.assertEqual(self.retired, ["worker4", "worker3"])
+
+    def test_marks_survive_a_scaler_restart_and_the_clock_starts_again(self):
+        self.step(1000)
+        later = launcher.Windows(self.realm, run=self.osa)
+        fresh = {"waiting": {}, "until": 0, "wait": scale.FIRST_WAIT, "failed": False}
+        self.step(1000 + 5 * scale.IDLE_AFTER, later, fresh)
+        self.assertEqual(self.closed(), [])  # the new scaler saw it idle for no time yet
+        self.step(1000 + 6 * scale.IDLE_AFTER, later, fresh)
+        self.assertEqual(len(self.closed()), 1)
+
+    def test_the_marks_go_away_on_close_and_down_and_a_reused_name_is_the_users(self):
+        self.windows.close("worker2")
+        self.assertEqual(self.windows.extras(), set())
+        self.windows.open("worker2", "/x/fleet worker alpha worker2 worker")
+        self.assertEqual(self.windows.extras(), set())
+        self.windows.open("worker3", "/x/fleet worker alpha worker3 worker", extra=True)
+        self.windows.open("worker3", "/x/fleet worker alpha worker3 worker")  # asked for by hand
+        self.assertEqual(self.windows.extras(), set())
+        self.windows.open("worker4", "/x/fleet worker alpha worker4 worker", extra=True)
+        real = launcher.Windows
+        with mock.patch.object(cli.launcher, "Windows", lambda realm: real(realm, run=self.osa)), \
+                mock.patch.object(cli, "running", lambda realm: False):
+            cli.down(self.realm, types.SimpleNamespace(epic=""))
+        self.assertEqual((self.windows.all(), self.windows.extras()), ({}, set()))
+
+    def test_up_makes_an_extra_the_users_even_though_it_is_open(self):
+        self.windows.open("worker3", "/x/fleet worker alpha worker3 worker", extra=True)
+        self.windows.open("worker4", "/x/fleet worker alpha worker4 worker", extra=True)
+        self.assertEqual(self.windows.extras(), {"worker2", "worker3", "worker4"})
+        real = launcher.Windows
+        args = types.SimpleNamespace(epic="", workers=3, checkers=1)
+        with mock.patch.object(cli.launcher, "Windows", lambda realm: real(realm, run=self.osa)), \
+                mock.patch.object(cli.secret, "read", lambda *a: ""), mock.patch.object(cli, "start_broker"), \
+                mock.patch.object(cli, "background"):
+            cli.up(self.realm, args)
+        self.assertEqual(self.windows.extras(), {"worker4"})  # workers 2 and 3 were asked for; worker4 was not
+        self.seen = ({}, set(), {*self.seen[2], "worker3", "worker4"}, 0, 0.0)
+        self.step(1000)
+        self.step(1000 + 5 * scale.IDLE_AFTER)
+        self.assertEqual(self.retired, ["worker4"])  # the others stay: they are the user's now
+        self.assertEqual(sorted(self.windows.all()), ["checker1", "dispatcher1", "top", "worker1", "worker2",
+                                                      "worker3"])
+
+    def test_a_replaced_window_keeps_what_it_was(self):
+        self.windows._save({**self.windows.all(), "worker3": 5})  # the user's worker3 and the extra worker2, dead
+        self.seen = ({("", "worker"): [1, 2, 3]}, {"worker1"}, {"dispatcher1", "worker1", "checker1"}, 1, 0.0)
+        self.step(1000)
+        self.step(1000 + scale.GRACE + 1)  # neither said hello
+        self.assertEqual(len(self.calls), 4)  # worker4, then worker2, worker3 and worker4 again, same names
+        self.assertEqual(self.windows.extras(), {"worker2", "worker4"})
+
+    def test_a_new_extra_is_marked(self):
+        self.seen = ({("", "worker"): [1]}, {"worker1", "worker2"}, self.seen[2], 2, 0.0)
+        self.step(1000)
+        self.assertEqual(self.windows.extras(), {"worker2", "worker3"})
+        self.assertIn("scaler opened worker3: 1 ready worker jobs, 0 idle", self.said)
+
+    def test_a_refusal_leaves_the_window_open_says_nothing_and_asks_again_later(self):
+        self.refuse = broker.Refused("unknown op 'retire'")  # an older broker, or a job that just began
+        self.step(1000)
+        self.step(1000 + scale.IDLE_AFTER)
+        self.step(1000 + scale.IDLE_AFTER + 10)
+        self.assertEqual((self.calls, self.said), ([], []))
+        self.assertIn("worker2", self.windows.all())
+        self.refuse = None
+        self.step(1000 + 2 * scale.IDLE_AFTER + 10)  # asked once more after another idle time
+        self.assertEqual(self.retired, ["worker2"])
+
+    def test_a_close_that_times_out_keeps_the_window_listed_backs_off_and_says_so_once(self):
+        self.boom = subprocess.TimeoutExpired("osascript", 30)
+        self.step(1000)
+        self.step(1000 + scale.IDLE_AFTER)
+        self.assertEqual(self.said, ["scaler could not close worker2 (TimeoutExpired); it will wait before it"
+                                     " tries again"])
+        self.assertIn("worker2", self.windows.all())
+        self.assertEqual(self.windows.extras(), {"worker2"})
+        self.step(1000 + scale.IDLE_AFTER + 10)  # backing off
+        self.assertEqual(self.retired, ["worker2"])
+        self.step(1000 + scale.IDLE_AFTER + scale.FIRST_WAIT)
+        self.assertEqual(len(self.said), 1)  # not said again
+        self.boom = None
+        self.step(1000 + scale.IDLE_AFTER + 3 * scale.FIRST_WAIT)
+        self.assertNotIn("worker2", self.windows.all())
+        self.assertEqual(self.said[-1], "scaler closed worker2: idle for 10 minutes")
+
+    def test_a_window_that_is_already_gone_is_dropped_without_a_crash(self):
+        self.boom = OSError("no such window")  # it ended by itself after it was retired
+        self.step(1000)
+        self.step(1000 + scale.IDLE_AFTER)
+        self.assertNotIn("worker2", self.windows.all())
+        self.assertEqual(self.windows.extras(), set())
+        self.assertEqual(self.said, ["scaler closed worker2: idle for 10 minutes"])
+
+    def test_nothing_opens_and_closes_in_a_loop(self):
+        ready, opens, closes = {}, [], []
+        self.windows._save({"dispatcher1": 1, "worker1": 2, "checker1": 3})
+        self.windows._save([], self.windows.marks)
+
+        def look(realm):
+            names = set(self.windows.all())
+            busy = {"worker1"} if ready else set()
+            return dict(ready), busy, names, len(busy), 0.0
+
+        def step(now):
+            before = set(self.windows.all())
+            scale.step(self.realm, self.windows, self.mem, self.said.append, now, look=look, retire=self.retire,
+                       worked=self.ledger)
+            opens.extend(set(self.windows.all()) - before)
+            closes.extend(before - set(self.windows.all()))
+
+        for round_ in range(1000):  # 10 seconds each; ready work comes in bursts of one minute, every 2 hours
+            ready.clear()
+            if round_ % 720 < 6:
+                ready[("", "worker")] = [1, 2, 3]
+            step(1000 + 10 * round_)
+        self.assertEqual(len(opens), 6)  # three windows for each of two bursts, and no more
+        self.assertEqual(len(closes), len(opens))
+        self.assertEqual(sorted(self.windows.all()), ["checker1", "dispatcher1", "worker1"])
