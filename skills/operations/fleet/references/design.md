@@ -76,8 +76,11 @@ direct work in an epic. A goal has one dispatcher at a time; an epic may have se
 Each window is titled `REALM (role) N [model/effort]`, for example `p6 (worker) 1 [sonnet-5-5/high]`. A window in an
 epic
 group adds the epic name at the end, and `top` is just `p6 (top)`. The model is the one in `models` for that role,
-without `claude-`. The effort is the realm's `efforts` entry for the role, or `default` when there is none. Only the
-title changes: the window names (`search.worker1`) stay the keys for focus, close, `down --epic`, and the ledger.
+without `claude-`. The effort is the realm's `efforts` entry for the role, or `default` when there is none. The
+AppleScript sets the session name, but the iTerm profile shows the job name, so each window's own process also writes
+the title to its terminal (`launcher.announce`, only on a terminal) at start and before every job round, and `top`
+does so before curses starts. Only the title changes: the window names (`search.worker1`) stay the keys for focus,
+close, `down --epic`, and the ledger.
 
 `efforts` in the realm config is optional. It maps any of `dispatcher`, `worker`, and `checker` to `low`, `medium`,
 `high`, `xhigh`, or `max`, and a job run by that role passes it to Claude as `--effort`. A role without an entry passes

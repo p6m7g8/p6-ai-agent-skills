@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import board, broker, change, handover, sandbox, secret
+from . import board, broker, change, handover, launcher, sandbox, secret
 from .handover import clean, quiet_git
 
 ROLES = Path(__file__).resolve().parents[2] / "roles"
@@ -274,10 +274,12 @@ def loop(realm, name, role, epic=""):
 
     token = secret.read(realm, "claude")
     ask("hello", name=name, role=role, pid=os.getpid(), epic=epic)
+    launcher.announce(realm, name)
     print(f"{realm.name} {name}: waiting for {role} jobs")
     watch = board.safely(board.watching, realm, role, epic)
     try:
         while True:
+            launcher.announce(realm, name)  # every round: a job may have changed the title
             try:
                 step(realm, name, role, ask, token, epic=epic)
             except OSError:
