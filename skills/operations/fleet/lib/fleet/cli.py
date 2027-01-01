@@ -141,7 +141,7 @@ def down(realm, args):
 def submit(realm, args):
     prompt = sys.stdin.read() if args.prompt == "-" else args.prompt
     job = broker.call(realm.socket, "submit", title=args.title, prompt=prompt, repo=args.repo,
-                      kind="plan" if args.plan else "research" if args.research else "work", epic=args.epic)
+                      kind="work" if args.direct else "research" if args.research else "plan", epic=args.epic)
     print(f"#{job}")
 
 
@@ -212,13 +212,15 @@ def main(argv=None):
     open_up.add_argument("--epic", default="", help="open a separate group that takes only this epic's jobs")
     add("down", down, "close the fleet's windows and stop its broker").add_argument(
         "--epic", default="", help="close only this epic's windows")
-    one = add("submit", submit, "queue a job")
+    one = add("submit", submit, "give the dispatcher a goal")
     one.add_argument("title")
-    one.add_argument("prompt", help="the job, or - to read it from standard input")
+    one.add_argument("prompt", help="the goal, or - to read it from standard input")
     one.add_argument("--repo", default="", help="a repo named in the realm config")
-    one.add_argument("--epic", default="", help="the epic this job belongs to")
-    one.add_argument("--plan", action="store_true", help="let the dispatcher split it first")
-    one.add_argument("--research", action="store_true", help="a web question; it gets no repo and no files")
+    one.add_argument("--epic", default="", help="the epic this goal belongs to")
+    way = one.add_mutually_exclusive_group()
+    way.add_argument("--plan", action="store_true", help="the default, kept so that older calls still work")
+    way.add_argument("--direct", action="store_true", help="skip the dispatcher: one worker, never in an epic")
+    way.add_argument("--research", action="store_true", help="a web question; it gets no repo and no files")
     add("show", show, "print one job's result").add_argument("id", type=int)
     copy = add("get", get, "copy a finished job's files to a new folder")
     copy.add_argument("id", type=int)

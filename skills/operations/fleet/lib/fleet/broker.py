@@ -94,6 +94,8 @@ class Broker(Gate):
         if not title.strip() or not prompt.strip():
             raise Refused("title and prompt are required")
         check_epic(epic)
+        if epic and kind == "work":
+            raise Refused("an epic's work goes through its dispatcher; submit it without --direct")
         with self.change():
             for need in needs:
                 self.job(need)

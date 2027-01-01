@@ -1,10 +1,13 @@
+import contextlib
 import fcntl
+import io
 import threading
 import types
+from unittest import mock
 
-from .helpers import RealmCase
+from .helpers import RAW, RealmCase
 
-from fleet import cli
+from fleet import broker, cli, config
 
 
 class OnlyOneTest(RealmCase):
@@ -58,3 +61,36 @@ class PlanWindowsTest(RealmCase):
         for bad in ({"epic": "search"}, {"workers": most + 1}, {"checkers": 0}):
             with self.assertRaises(SystemExit):
                 self.plan(have=have, **bad)
+
+
+class SubmitTest(RealmCase):
+    def setUp(self):
+        super().setUp()
+        self.realm = config.parse({**RAW, "name": "alpha", "research": "free"})
+        self.b = broker.Broker(self.realm)
+        self.addCleanup(self.b.db.close)
+
+    def submit(self, *flags):
+        """Run the real command line against a real broker. Returns the new job."""
+        with mock.patch.object(cli.config, "load", lambda name: self.realm), \
+                mock.patch.object(cli.broker, "call", lambda path, op, **args: getattr(self.b, op)(**args)), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            cli.main(["submit", "alpha", "title", "goal", *flags])
+        return self.b.job(int(out.getvalue().strip("#\n")))
+
+    def test_a_goal_goes_to_the_dispatcher_unless_told_otherwise(self):
+        for flags, kind in (((), "plan"), (("--plan",), "plan"), (("--epic", "search"), "plan"),
+                            (("--plan", "--epic", "search"), "plan"), (("--direct",), "work"),
+                            (("--research",), "research"), (("--research", "--epic", "search"), "research")):
+            self.assertEqual(self.submit(*flags)["kind"], kind, flags)
+
+    def test_an_epic_takes_no_direct_work(self):
+        with self.assertRaisesRegex(SystemExit, "through its dispatcher"):
+            self.submit("--direct", "--epic", "search")
+        with self.assertRaises(broker.Refused):
+            self.b.submit("t", "p", epic="search")
+
+    def test_only_one_way_at_a_time(self):
+        for flags in (("--direct", "--plan"), ("--direct", "--research")):
+            with self.assertRaises(SystemExit):
+                self.submit(*flags)
