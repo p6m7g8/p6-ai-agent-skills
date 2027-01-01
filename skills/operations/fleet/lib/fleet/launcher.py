@@ -7,7 +7,9 @@ SAFE = re.compile(r"[\w./ -]+")
 
 OPEN = """on run argv
   set {theTitle, theCommand} to {item 1 of argv, item 2 of argv}
-  set {theRed, theGreen, theBlue} to {(item 3 of argv) as integer, (item 4 of argv) as integer, (item 5 of argv) as integer}
+  set theRed to (item 3 of argv) as integer
+  set theGreen to (item 4 of argv) as integer
+  set theBlue to (item 5 of argv) as integer
   tell application "iTerm2"
     set w to (create window with default profile)
     set windowId to id of w

@@ -91,7 +91,9 @@ def render(realm, snap, width, by="need", everything=False):
     jobs = rank(snap["jobs"], by, everything)
     for job in jobs:
         since = job["started"] if job["state"] in ("running", "stalled") else job["finished"] or job["created"]
-        style = {"held": "bad", "review": "bad", "stalled": "bad", "failed": "bad", "running": "good"}.get(job["state"], "")
+        style = {
+            "held": "bad", "review": "bad", "stalled": "bad", "failed": "bad", "running": "good",
+        }.get(job["state"], "")
         why = f"[{job['why']}] " if job.get("why") else ""
         epic = f"{job['epic']}: " if job["epic"] else ""
         style = "bad" if why.startswith(("[blocked", "[day", "[no")) else style
