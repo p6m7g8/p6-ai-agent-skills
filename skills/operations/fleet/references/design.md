@@ -21,7 +21,11 @@ the check never finished, or the job may have written something and must not sim
 
 A job whose needed job fails stays `queued` and says what blocks it. `fleet retry` on the failed job frees both.
 Cancelling a job also cancels the queued jobs that need it.
-`fleet top` shows why each queued job waits, using the same rule the broker uses to hand out work.
+`fleet top` shows why each queued job waits, using the same rule the broker uses to hand out work. It lists a worker
+that died on its own in red as `lost`, but not one closed by `fleet down` (no window left, no running job). Long
+names and the workers row wrap, never cut. `done` and `cancelled` jobs go under RECENT, and so does a `failed` job
+once its goal has ended, or a day after it finished when it has no goal; `review` and `held` stay at the top.
+RECENT takes the lines the window has left, and the help bar is on its last line.
 
 A run that never reports its cost counts as its full job budget, so lost runs cannot slip past the day budget.
 
@@ -40,7 +44,7 @@ A goal belongs to a dispatcher from start to end. It stays one job in the ledger
 Main never asks the user a question of its own and never does prompt work. It submits the request as it was given. The
 dispatcher decides what it can, says which reading it chose, and asks the person only for access, approval, or a
 decision that is theirs. Main passes that on as the report gave it, which is the fleet speaking, not a question of
-main's. `fleet top` only reads the ledger: it runs no model and asks nothing.
+main's. `fleet top` only reads the ledger and windows.json: it runs no model and asks nothing.
 
 One goal gets at most 3 plans of at most 12 jobs. After the third, only a report is accepted. Each round has its own
 3 attempts, and a dispatcher that uses them up leaves the goal `failed`. The day budget covers every round.
