@@ -13,7 +13,7 @@ import time
 from . import intake, ledger
 from .gate import Gate, Refused, check_requests
 
-KINDS = {"plan": "dispatcher", "work": "worker", "check": "checker"}
+KINDS = {"plan": "dispatcher", "work": "worker", "check": "checker", "research": "worker"}
 LOST_AFTER = 120
 ENDED = ("done", "failed", "cancelled", "review")
 MAX_ATTEMPTS = 3
@@ -83,8 +83,10 @@ class Broker(Gate):
         return cur.lastrowid
 
     def submit(self, title, prompt, kind="work", repo="", epic="", needs=(), checked=True):
-        if kind not in ("plan", "work"):
+        if kind not in ("plan", "work", "research"):
             raise Refused(f"cannot submit kind {kind!r}")
+        if kind == "research":
+            self._may_research(repo, needs)
         if repo and repo not in self.realm.repos:
             raise Refused(f"repo {repo!r} is not in realm {self.realm.name}")
         if not title.strip() or not prompt.strip():
@@ -95,6 +97,13 @@ class Broker(Gate):
                 self.job(need)
             return self._add(kind, title, prompt, repo=repo, epic=epic, needs=json.dumps(list(needs)),
                              checked=int(bool(checked and kind == "work")))
+
+    def _may_research(self, repo, needs):
+        """Research reaches the web, so it may hold nothing that could leak: no repo and no earlier work."""
+        if self.realm.research == "off":
+            raise Refused("this realm does not allow web research")
+        if repo or needs:
+            raise Refused("research gets no repo and no earlier work, only its question")
 
     def offer(self, source, item):
         """Hold an item from outside until a person accepts it. Returns None if it is not new."""
@@ -110,14 +119,21 @@ class Broker(Gate):
             return job_id
 
     def accept(self, job_id, goal):
-        """A person says what to do with a held item. Their words come first, outside the untrusted block."""
-        if not goal.strip():
-            raise Refused("say what to do with it")
+        """A person says what to do with a held item. Their words come first, outside the untrusted block.
+
+        A held research question can go as it is, or be replaced by theirs.
+        """
         with self.change():
             job = self.job(job_id)
+            if job["kind"] == "research":
+                prompt = goal.strip() or job["prompt"]
+            elif goal.strip():
+                prompt = f"{goal.strip()}\n\n{job['prompt']}"
+            else:
+                raise Refused("say what to do with it")
             if job["state"] != "held":
                 raise Refused(f"job {job_id} is {job['state']}, not held")
-            self.db.execute("UPDATE jobs SET prompt = ? WHERE id = ?", (f"{goal.strip()}\n\n{job['prompt']}", job_id))
+            self.db.execute("UPDATE jobs SET prompt = ? WHERE id = ?", (prompt, job_id))
             self._set(job_id, "queued", "accepted by a person")
 
     def note(self, text):
@@ -249,14 +265,20 @@ class Broker(Gate):
                     raise Refused(f"job {at} needs a title and a prompt")
                 if not all(isinstance(n, int) and 0 <= n < at for n in step.get("needs", [])):
                     raise Refused(f"job {at} may only need earlier jobs")
+                if step.get("kind", "work") not in ("work", "research"):
+                    raise Refused(f"job {at} must be work or research")
+                if step.get("kind") == "research":
+                    self._may_research("", step.get("needs"))
         except Refused as exc:
             self._retry(job, str(exc))
             return
         ids = []
         for step in steps:
-            needs = json.dumps([ids[n] for n in step.get("needs", [])])
-            ids.append(self._add("work", str(step["title"]), str(step["prompt"]), parent=job["id"],
-                                 epic=job["epic"], repo=job["repo"], needs=needs))
+            needs, kind = json.dumps([ids[n] for n in step.get("needs", [])]), step.get("kind", "work")
+            ids.append(self._add(kind, str(step["title"]), str(step["prompt"]), parent=job["id"], epic=job["epic"],
+                                 repo=job["repo"] if kind == "work" else "", needs=needs, checked=int(kind == "work")))
+            if kind == "research" and self.realm.research == "ask":
+                self._set(ids[-1], "held", "a model wrote this web question; a person must accept it")
         self._set(job["id"], "done", f"planned {len(ids)} jobs")
 
     def reap(self, now=None):

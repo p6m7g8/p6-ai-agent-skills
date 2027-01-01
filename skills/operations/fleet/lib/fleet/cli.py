@@ -110,13 +110,14 @@ def down(realm, args):
 def submit(realm, args):
     prompt = sys.stdin.read() if args.prompt == "-" else args.prompt
     job = broker.call(realm.socket, "submit", title=args.title, prompt=prompt, repo=args.repo,
-                      kind="plan" if args.plan else "work", epic=args.epic)
+                      kind="plan" if args.plan else "research" if args.research else "work", epic=args.epic)
     print(f"#{job}")
 
 
 def show(realm, args):
     job = broker.call(realm.socket, "job", job_id=args.id)
-    print(f"#{job['id']} {job['state']}  ${job['cost']:.2f}\n{runner.clean(job['result'])}")
+    text = job["prompt"] if job["state"] == "held" else job["result"]
+    print(f"#{job['id']} {job['state']}  ${job['cost']:.2f}\n{runner.clean(text)}")
 
 
 def get(realm, args):
@@ -177,6 +178,7 @@ def main(argv=None):
     one.add_argument("--repo", default="", help="a repo named in the realm config")
     one.add_argument("--epic", default="", help="the epic this job belongs to")
     one.add_argument("--plan", action="store_true", help="let the dispatcher split it first")
+    one.add_argument("--research", action="store_true", help="a web question; it gets no repo and no files")
     add("show", show, "print one job's result").add_argument("id", type=int)
     copy = add("get", get, "copy a finished job's files to a new folder")
     copy.add_argument("id", type=int)
@@ -184,9 +186,9 @@ def main(argv=None):
     add("cancel", lambda r, a: broker.call(r.socket, "cancel", job_id=a.id), "cancel a job").add_argument(
         "id", type=int)
     yes = add("accept", lambda r, a: broker.call(r.socket, "accept", job_id=a.id, goal=a.goal),
-              "say what to do with an item from outside")
+              "say what to do with an item from outside, or let a web question go")
     yes.add_argument("id", type=int)
-    yes.add_argument("goal", help="what the worker should do with it")
+    yes.add_argument("goal", nargs="?", default="", help="what to do with it, or a better web question")
     add("retry", lambda r, a: broker.call(r.socket, "retry", job_id=a.id), "give a failed job more tries"
         ).add_argument("id", type=int)
     add("decide", decide, "see one write in full, then say yes or no").add_argument("id", type=int)

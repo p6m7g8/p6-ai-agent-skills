@@ -81,6 +81,16 @@ A worker cannot write to any service. It leaves a request in a file, and then:
 
 A yes lasts 30 minutes and fits one payload. If a writer dies halfway, the write becomes `unsure` and never reruns.
 
+## Web research
+
+Workers cannot reach the web, because one that reads private files could leak them even in a search. A `research` job
+can search, but it starts in an empty folder with only its question: no repo and no earlier work. The jobs that need it
+get its answer as untrusted text in `.needs/ID/answer.md`.
+
+`research` in the realm config is `off` (the default), `ask`, or `free`. The dispatcher has read the repo, so a question
+it writes could carry something out. With `ask`, each such question is `held` until a person reads it with `fleet show`
+and runs `fleet accept`. Questions a person submits with `--research` go straight in.
+
 ## Items from outside
 
 `inputs` in the realm config names the services to read. Each new item becomes a `held` job and no model sees it until a
