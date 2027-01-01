@@ -128,3 +128,101 @@ class Thinking:
 
     def summary(self) -> str:
         return f"  thinking  {span(self.clock() - self.began)}, {self.steps} steps"
+
+
+class Watch:
+    """Says when a job of this dispatcher's open goals changes state, and what a person can do about it."""
+
+    def __init__(self, realm, epic="", every=3):
+        self.realm, self.epic, self.every = realm, epic, every
+        self.seen, self.goals, self.asked, self.first = {}, set(), set(), True
+        self.over, self.thread = threading.Event(), None
+
+    def start(self):
+        for line in safely(self.poll) or []:
+            say(line)
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.over.set()
+        if self.thread:
+            self.thread.join(5)
+
+    def run(self):
+        while not self.over.wait(self.every):
+            for line in safely(self.poll) or []:
+                say(line)
+
+    def read(self):
+        """Open goals of this epic, and their jobs and open writes. Goals that just ended are read once more."""
+        db = ledger.read_only(self.realm.db)
+        try:
+            ended = ", ".join("?" * len(ledger.ENDED))
+            found = db.execute("SELECT id, title FROM jobs WHERE kind = 'plan' AND epic = ?"
+                               f" AND state NOT IN ({ended})", (self.epic, *ledger.ENDED))
+            goals = {r["id"]: r["title"] for r in found}
+            ids = sorted(set(goals) | self.goals)
+            rows = db.execute(f"SELECT * FROM jobs WHERE kind != 'check' AND parent IN ({', '.join('?' * len(ids))})"
+                              " ORDER BY id", ids).fetchall()
+            marks = ", ".join("?" * len(rows))
+            writes = db.execute("SELECT id, job, state FROM writes WHERE state IN ('asked', 'unsure')"
+                                f" AND job IN ({marks})", [r["id"] for r in rows]).fetchall()
+        finally:
+            db.close()
+        return goals, rows, writes
+
+    def poll(self, now=None) -> list:
+        goals, rows, writes = self.read()
+        self.goals = set(goals)
+        lines = self.picture(goals, rows) if self.first else []
+        lines += self.changes(rows, writes, now)
+        self.first = False
+        return lines
+
+    def picture(self, goals, rows) -> list:
+        lines = []
+        for goal, title in goals.items():
+            count = {}
+            for row in (r for r in rows if r["parent"] == goal):
+                count[row["state"]] = count.get(row["state"], 0) + 1
+            lines.append(f"  open goal #{goal} {short(title, 50)}: "
+                         + (", ".join(f"{n} {s}" for s, n in count.items()) or "no jobs yet"))
+        return lines
+
+    def changes(self, rows, writes, now) -> list:
+        lines, when = [], stamp(now)
+        for row in rows:
+            key = (row["state"], row["attempt"], row["worker"] if row["state"] == "running" else "")
+            before = self.seen.get(row["id"])
+            self.seen[row["id"]] = key
+            if before == key:
+                continue
+            need = command(self.realm, row["id"], row["state"])
+            if (self.first and not need) or (before is None and row["state"] in ("queued", "held") and not self.first):
+                continue  # a first look tells only what needs a person; a new job was shown with its plan
+            lines.append(f"  {when}  #{row['parent']}  #{row['id']} {self.describe(row, before, need)}")
+        goal_of = {r["id"]: r["parent"] for r in rows}
+        for write in writes:
+            if (write["id"], write["state"]) not in self.asked:
+                self.asked.add((write["id"], write["state"]))
+                lines.append(f"  {when}  #{goal_of[write['job']]}  write {write['id']} of #{write['job']} is"
+                             f" {write['state']}   fleet decide {self.realm.name} {write['id']}")
+        return lines
+
+    def describe(self, row, before, need) -> str:
+        state = row["state"]
+        if state == "running":
+            return f"running on {clean(row['worker'])}" + (f", try {row['attempt']}" if row["attempt"] > 1 else "")
+        if state == "queued" and before and before[0] in ("running", "checking"):
+            return f"queued again after try {row['attempt']} failed"
+        return f"{state}   {need}".strip()
+
+
+def watching(realm, role, epic):
+    """A started watcher for a dispatcher; None for any other role."""
+    if role != "dispatcher":
+        return None
+    watch = Watch(realm, epic)
+    watch.start()
+    return watch

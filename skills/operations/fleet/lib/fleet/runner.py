@@ -228,6 +228,7 @@ def loop(realm, name, role, epic=""):
     token = secret.read(realm, "claude")
     ask("hello", name=name, role=role, pid=os.getpid(), epic=epic)
     print(f"{realm.name} {name}: waiting for {role} jobs")
+    watch = board.safely(board.watching, realm, role, epic)
     try:
         while True:
             try:
@@ -237,6 +238,8 @@ def loop(realm, name, role, epic=""):
     except KeyboardInterrupt:
         pass
     finally:
+        if watch:
+            watch.stop()
         try:
             ask("goodbye", name=name)
         except OSError:

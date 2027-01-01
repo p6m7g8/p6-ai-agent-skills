@@ -100,6 +100,95 @@ class BoardTest(RealmCase):
         self.realm.db.rename(self.realm.db.with_name("gone.db"))
         with mock.patch.object(ledger, "read_only", side_effect=OSError("no")):
             self.assertIsNone(board.safely(board.opened, self.realm, {"id": 1}))
+            watch = board.Watch(self.realm)
+            self.assertIsNone(board.safely(watch.poll))
+            watch.start()
+            watch.stop()
 
     def test_control_characters_and_long_titles_are_cut(self):
         self.assertEqual(board.short("a\x1b[31m\nb\u202e" + "x" * 200, 20), "a[31m bxxxxxxxxxxxx…")
+
+    def test_held_content_is_not_printed(self):
+        held = self.b._add("lookup", "Look it up", SECRET + " answer", parent=self.goal)
+        self.b.db.execute("UPDATE jobs SET result = ? WHERE id = ?", (SECRET + " answer", held))
+        self.b._set(held, "held", "x")
+        watch = board.Watch(self.realm)
+        text = "\n".join(watch.poll())
+        self.assertIn(f"#{held} held   fleet accept alpha {held}  or  fleet cancel alpha {held}", text)
+        self.assertNotIn(SECRET, text)
+
+
+class WatchTest(RealmCase):
+    def setUp(self):
+        super().setUp()
+        self.b = broker.Broker(self.realm)
+        self.addCleanup(self.b.db.close)
+        self.goal = self.b.submit("goal", "do it", kind="plan")
+        job = self.b.claim("d1", "dispatcher")
+        self.b.finish(job["id"], job["lease"], True, plan({}, {"title": "two"}), 0.1)
+        self.watch = board.Watch(self.realm)
+
+    def poll(self):
+        return self.watch.poll(now=0)
+
+    def test_the_first_look_is_one_picture_and_then_only_changes_once(self):
+        first = self.poll()
+        self.assertEqual(len(first), 1)
+        self.assertIn(f"open goal #{self.goal} goal: 2 queued", first[0])
+        self.assertEqual(self.poll(), [])
+        job = self.b.claim("worker1", "worker")
+        lines = self.poll()
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], rf"#{self.goal}  #{job['id']} running on worker1$")
+        self.assertEqual(self.poll(), [])
+
+    def test_a_failed_attempt_shows_as_queued_again(self):
+        job = self.b.claim("worker1", "worker")
+        self.poll()
+        self.b.finish(job["id"], job["lease"], False, "boom", 0.1)
+        self.assertIn("queued again after try 1 failed", self.poll()[0])
+        self.assertEqual(self.poll(), [])
+        self.b.claim("worker2", "worker")
+        self.assertIn("running on worker2, try 2", self.poll()[0])
+
+    def test_checking_done_and_failed_and_review_name_their_command(self):
+        job = self.b.claim("worker1", "worker")
+        self.poll()
+        self.b.finish(job["id"], job["lease"], True, "ok", 0.1)
+        self.assertRegex(self.poll()[0], rf"#{job['id']} checking *$")
+        for _ in range(broker.MAX_ATTEMPTS):
+            other = self.b.claim("worker1", "worker")
+            self.b.finish(other["id"], other["lease"], False, "boom", 0.1)
+        self.assertIn(f"failed   fleet show alpha {other['id']}", "\n".join(self.poll()))
+        self.b._set(job["id"], "review", "look")
+        self.assertIn(f"review   fleet show alpha {job['id']}", self.poll()[0])
+
+    def test_an_asked_write_names_the_decide_command_once(self):
+        job = self.b.claim("worker1", "worker")
+        self.poll()
+        cur = self.b.db.execute("INSERT INTO writes (job, action, payload, sha, state, asked, expires)"
+                                " VALUES (?, 'pr', '{}', 'x', 'asked', 0, 0)", (job["id"],))
+        self.assertIn(f"write {cur.lastrowid} of #{job['id']} is asked   fleet decide alpha {cur.lastrowid}",
+                      self.poll()[0])
+        self.assertEqual(self.poll(), [])
+
+    def test_only_goals_of_its_own_epic_are_shown(self):
+        other = self.b.submit("other", "x", kind="plan", epic="side")
+        job = self.b.claim("d1", "dispatcher", epic="side")
+        self.b.finish(job["id"], job["lease"], True, plan({"title": "side job"}), 0.1)
+        self.assertNotIn(f"#{other}", "\n".join(self.poll()))
+        mine = board.Watch(self.realm, epic="side")
+        text = "\n".join(mine.poll())
+        self.assertIn(f"#{other} other", text)
+        self.assertNotIn(f"#{self.goal} goal", text)
+
+    def test_the_watcher_stops_and_prints_whole_lines(self):
+        out = io.StringIO()
+        watch = board.Watch(self.realm, every=0.01)
+        with redirect_stdout(out):
+            watch.start()
+            self.b.claim("worker1", "worker")
+            time.sleep(0.2)
+            watch.stop()
+        self.assertFalse(watch.thread.is_alive())
+        self.assertIn("running on worker1", out.getvalue())

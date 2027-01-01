@@ -48,7 +48,10 @@ may be private or written by strangers, so its web questions are then `held` eve
 The dispatcher's window shows job control, not the model's transcript (`lib/fleet/board.py`). It prints a header for
 each goal (round, and the jobs that came back), then only a quiet `thinking` line with the time and step count, never
 the reply or tool inputs. When the round ends it reads what the broker accepted from the ledger: the new jobs with their
-real ids, states, and needs, or the report, or why the plan was refused.
+real ids, states, and needs, or the report, or why the plan was refused. While its goals' jobs run, a thread reads the
+ledger read only and prints one line for each state change, with the exact `fleet accept`, `cancel`, `show`, or
+`decide` command, for a person watching the window (main does not relay it). Several dispatcher windows each show only
+their own goals. Held content is never printed. A display error is dropped, never raised.
 
 ## Epics
 
