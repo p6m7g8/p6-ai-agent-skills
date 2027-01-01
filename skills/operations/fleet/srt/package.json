@@ -1,0 +1,6 @@
+{
+  "name": "fleet-srt",
+  "private": true,
+  "description": "Pins the sandbox the fleet runs Claude in",
+  "dependencies": { "@anthropic-ai/sandbox-runtime": "0.0.84" }
+}
