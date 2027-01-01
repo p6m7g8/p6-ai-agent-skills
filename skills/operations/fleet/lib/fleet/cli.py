@@ -299,7 +299,7 @@ def main(argv=None):
     add("github-writer", only_one(github_writer.loop), "open approved pull requests (started by up)")
     add("inbox", only_one(inbox.loop), "bring in outside items (started by up)")
     add("reader", only_one(reader.loop), "answer lookups with this realm's logins (started by up)")
-    add("scaler", only_one(scale.loop), "open more workers and checkers when jobs wait (started by up)")
+    add("scaler", only_one(scale.loop), "open more dispatchers, workers, and checkers when jobs wait (started by up)")
     add("slack", only_one(slack_dm.loop), "connect the Slack DM (started by up)")
     work = add("worker", lambda r, a: runner.loop(r, a.name, a.role, a.epic), "run one worker (started by up)")
     work.add_argument("name")

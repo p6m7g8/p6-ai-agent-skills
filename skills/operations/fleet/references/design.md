@@ -55,8 +55,8 @@ each goal (round, and the jobs that came back), then only a quiet `thinking` lin
 the reply or tool inputs. When the round ends it reads what the broker accepted from the ledger: the new jobs with their
 real ids, states, and needs, or the report, or why the plan was refused. While its goals' jobs run, a thread reads the
 ledger read only and prints one line for each state change, with the exact `fleet accept`, `cancel`, `show`, or
-`decide` command, for a person watching the window (main does not relay it). Several dispatcher windows each show only
-their own goals. Held content is never printed. A display error is dropped, never raised.
+`decide` command, for a person watching the window (main does not relay it). The watch follows the open goals of its group,
+so two dispatcher windows of one group print the same state changes; the header and the `thinking` line are the goal each claimed. Held content is never printed. A display error is dropped, never raised.
 
 ## Epics
 
@@ -69,7 +69,7 @@ fleet submit p6 "Search" "Build ..." --epic search
 ```
 
 `fleet submit` gives the goal to a dispatcher. `--direct` skips it for one plain job outside any epic. The broker refuses
-direct work in an epic, so an epic has one owner.
+direct work in an epic. A goal has one dispatcher at a time; an epic may have several (see Scaling).
 
 Each window is titled `REALM (role) N [model/effort]`, for example `p6 (worker) 1 [sonnet-5-5/high]`. A window in an epic
 group adds the epic name at the end, and `top` is just `p6 (top)`. The model is the one in `models` for that role,
@@ -83,11 +83,14 @@ no flag, so Claude uses its own default.
 ## Scaling
 
 `--workers` and `--checkers` are how many windows to start with. The scaler, which `up` starts, checks every 10 seconds
-and opens more workers and checkers when ready jobs wait. Plain code decides; no model is involved.
+and opens more dispatchers, workers, and checkers when ready jobs wait. Plain code decides; no model is involved.
 
-- It works per group (epic, or none) and role. It never scales dispatchers, and never reopens a group closed by
+- It works per group (epic, or none) and role, and only in a group that already has windows. It never reopens a group closed by
   `fleet down --epic`. Extra windows stay open until `fleet down`.
-- `max_workers` (over all groups) and the day budget are the ceiling. It opens a window only if spent today plus
+- A dispatcher window is opened when ready goals (kind `plan`) wait and no dispatcher in that group is idle. A goal that
+  waits for its own jobs is not ready. Two dispatchers in one group are safe: the broker gives each goal to one of them
+  at a time through its lease, and each window is titled by its own number (`board.py` is read-only and keeps no shared state).
+- `max_workers` for each role (dispatchers included, over all groups) and the day budget are the ceiling. It opens a window only if spent today plus
   `job_budget_usd` for each running job, each idle window with work, and each new window fits.
 - A window with no live worker is replaced under its own name. A new window has 60 seconds to say hello.
 - If opening fails, it waits longer and notes it once. `windows.hold` keeps `up`, `down`, and it apart.

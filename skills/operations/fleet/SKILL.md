@@ -32,7 +32,7 @@ Run `bin/fleet` from this folder.
 | To | Run |
 | :- | :- |
 | Set up a realm | `fleet init REALM`, then the user opens `fleet login REALM` (see Rules) |
-| Open the windows | `fleet up REALM --workers 2`; `--workers` and `--checkers` are how many to start with, and the fleet opens more when ready jobs wait, up to `max_workers` and the day budget |
+| Open the windows | `fleet up REALM --workers 2`; `--workers` and `--checkers` are how many to start with, and the fleet opens more dispatchers, workers, and checkers when ready jobs wait, up to `max_workers` and the day budget |
 | Open a group for one epic | `fleet up REALM --epic NAME --workers 2 --checkers 2` |
 | Give its dispatcher a goal | `fleet submit REALM "title" "the user's words" --repo NAME --epic NAME` |
 | Hear from the fleet | `fleet wait REALM`, run in the background (see Your part) |

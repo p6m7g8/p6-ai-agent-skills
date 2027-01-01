@@ -30,9 +30,38 @@ class DecideTest(RealmCase):
     def test_an_idle_worker_means_nothing_opens(self):
         self.assertEqual(self.go(self.BASE, {("", "worker"): [1]}, live=["worker1"]), [])
 
-    def test_a_checker_is_scaled_and_a_dispatcher_and_reader_are_not(self):
-        ready = {("", "checker"): [3], ("", "dispatcher"): [1], ("", "reader"): [2]}
+    def test_a_checker_is_scaled_and_a_reader_is_not(self):
+        ready = {("", "checker"): [3], ("", "reader"): [2]}
         self.assertEqual(self.go(self.BASE, ready, live=["checker1"], busy=["checker1"]), ["checker2"])
+
+    def test_a_queued_goal_with_a_busy_dispatcher_opens_a_second_dispatcher(self):
+        got = self.go(self.BASE, {("", "dispatcher"): [1]}, live=["dispatcher1"], busy=["dispatcher1"])
+        self.assertEqual(got, ["dispatcher2"])
+        self.assertEqual(self.go(self.BASE, {("", "dispatcher"): [1]}, live=["dispatcher1"]), [])  # idle one
+        self.assertEqual(self.go(self.BASE, {("search", "dispatcher"): [1]}, live=["dispatcher1"]), [])  # closed
+
+    def test_a_dead_dispatcher_is_replaced_under_its_own_name(self):
+        self.assertEqual(self.go(self.BASE, {("", "dispatcher"): [1]}), ["dispatcher1"])
+
+    def test_dispatchers_count_toward_max_workers_over_all_groups(self):
+        names = [*self.BASE, "search.dispatcher1", "search.dispatcher2"]
+        live = ["dispatcher1", "search.dispatcher1", "search.dispatcher2"]
+        got = self.go(names, {("", "dispatcher"): [1]}, live=live, busy=live, max_workers=3)
+        self.assertEqual(got, [])  # three dispatchers already
+        self.assertEqual(self.go(names, {("", "dispatcher"): [1]}, live=live, busy=live, max_workers=4),
+                         ["dispatcher2"])
+
+    def test_a_dispatcher_must_fit_the_day_budget_like_any_window(self):
+        ready = {("", "dispatcher"): [1]}
+        kept = dict(live=["dispatcher1"], busy=["dispatcher1"], running=1, job_budget_usd=2.0, day_budget_usd=20.0)
+        self.assertEqual(self.go(self.BASE, ready, spent=10.0, **kept), ["dispatcher2"])
+        self.assertEqual(self.go(self.BASE, ready, spent=17.0, **kept), [])  # 17 + 2 x (1 running + 1 new) > 20
+
+    def test_two_dispatchers_get_their_own_titles(self):
+        self.assertEqual(launcher.window_title(realm_with(), "search.dispatcher2"),
+                         "alpha (dispatcher) 2 [" + realm_with().models["dispatcher"].removeprefix("claude-")
+                         + "/default] search")
+
     def test_the_limit_holds_across_epics_for_workers_and_checkers(self):
         names = [*self.BASE, "search.dispatcher1", "search.worker1", "search.checker1"]
         live = ["worker1", "search.worker1", "checker1", "search.checker1"]
@@ -101,7 +130,8 @@ class StepTest(RealmCase):
     def test_after_a_restart_a_window_that_is_not_live_is_given_time(self):
         self.windows._save({**self.windows.all(), "worker2": 7})
         self.step(1000)
-        self.assertEqual([c[0] for c in self.calls], ["alpha (worker) 3 [sonnet-5-5/default]"])  # only one: worker2 may be starting
+        self.assertEqual([c[0] for c in self.calls],
+                         ["alpha (worker) 3 [sonnet-5-5/default]"])  # worker2 may be starting
 
     def test_a_failed_open_backs_off_and_is_said_once(self):
         self.boom = subprocess.TimeoutExpired("osascript", 30)

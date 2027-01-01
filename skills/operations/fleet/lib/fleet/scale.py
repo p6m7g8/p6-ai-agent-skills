@@ -1,4 +1,4 @@
-"""Opens more worker and checker windows when ready jobs wait. Plain code decides; it reads the ledger read only."""
+"""Opens more dispatcher, worker, and checker windows when ready jobs wait. Plain code decides; it only reads."""
 import sqlite3
 import subprocess
 import time
@@ -9,14 +9,14 @@ from .broker import KINDS
 EVERY = 10  # seconds between rounds; also how soon this notices that the broker has ended
 GRACE = 60  # seconds a new window may take to say hello; until then it counts as present
 FIRST_WAIT, LAST_WAIT = 60, 900  # seconds to wait after a failed open, doubling up to the last
-ROLES = ("worker", "checker")
+ROLES = ("dispatcher", "worker", "checker")
 
 
 def decide(realm, names, live, busy, fresh, ready, running, spent):
     """The windows to open, as (name, command, why). `fresh` are windows opened lately that have not said hello;
     `ready` is {(epic, role): [ids of ready jobs, oldest first]}."""
     names, made, idle = set(names), set(), live - busy
-    groups = {launcher.group_of(n) for n in names if launcher.role_of(n) in (*ROLES, "dispatcher")}
+    groups = {launcher.group_of(n) for n in names if launcher.role_of(n) in ROLES}
 
     def mine(pool, group, role):
         return {n for n in pool if launcher.group_of(n) == group and launcher.role_of(n) == role}
