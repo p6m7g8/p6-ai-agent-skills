@@ -3,7 +3,7 @@ import curses
 import os
 import time
 
-from . import ledger, look
+from . import launcher, ledger, look
 from .broker import KINDS
 
 STALL = 60
@@ -145,6 +145,7 @@ def scroll(lines, first, at, height):
 
 
 def run(realm, windows, every=5):
+    launcher.announce(realm, "top")  # before curses takes the screen
     curses.wrapper(_screen, realm, windows, every)
 
 

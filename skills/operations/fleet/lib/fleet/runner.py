@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import board, broker, change, handover, sandbox, secret
+from . import board, broker, change, handover, launcher, sandbox, secret
 from .handover import clean, quiet_git
 
 ROLES = Path(__file__).resolve().parents[2] / "roles"
@@ -232,16 +232,18 @@ def step(realm, name, role, ask, token, wait=30, run=run_claude, save=handover.s
     before = board.safely(board.opened, realm, job) if plan else None
     if not plan:
         print(f"\n=== #{job['id']} {clean(job['title'])}  ({job['model']}, attempt {job['attempt']})", flush=True)
+    ran = False
     try:
         box = sandbox.prepare(realm, job["id"], job["attempt"])
         with beating(ask, job):
             fill(realm, job, box, ask)
         ok, result, cost, session = run(realm, job, box, ask, token)
+        ran = True
     except (OSError, ValueError, subprocess.SubprocessError, sandbox.SandboxError, KeyError,
             broker.Refused) as exc:
         ok, result, cost, session = False, f"could not run: {exc}", 0.0, ""
-    if not ok and isinstance(result, BudgetStop) and job["kind"] == "work":
-        try:  # best effort: the progress is kept for the next attempt, and the budget stop stays the reason
+    if not ok and ran and job["kind"] == "work":
+        try:  # best effort: the progress is kept for the next attempt, and the original reason stays
             with beating(ask, job):
                 save(realm, box)
         except (OSError, ValueError, subprocess.SubprocessError, sandbox.SandboxError):
@@ -272,10 +274,12 @@ def loop(realm, name, role, epic=""):
 
     token = secret.read(realm, "claude")
     ask("hello", name=name, role=role, pid=os.getpid(), epic=epic)
+    launcher.announce(realm, name)
     print(f"{realm.name} {name}: waiting for {role} jobs")
     watch = board.safely(board.watching, realm, role, epic)
     try:
         while True:
+            launcher.announce(realm, name)  # every round: a job may have changed the title
             try:
                 step(realm, name, role, ask, token, epic=epic)
             except OSError:

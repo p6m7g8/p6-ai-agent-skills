@@ -5,7 +5,10 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
+
+from .handover import clean
 
 BIN = Path(__file__).resolve().parents[2] / "bin/fleet"
 SAFE = re.compile(r"[\w./ -]+")
@@ -58,6 +61,21 @@ def window_title(realm, name):
     model = realm.models[role].removeprefix("claude-")
     title = f"{realm.name} ({role}) {number} [{model}/{realm.efforts.get(role, 'default')}]"
     return f"{title} {epic}" if epic else title
+
+
+def announce(realm, name, out=None):
+    """Make this window's terminal show its title (OSC 0), as iTerm's profile otherwise shows the job name.
+
+    Writes only to a terminal, and never raises: a title is display only and must not stop a worker."""
+    try:
+        out = out or sys.stdout
+        if not out.isatty():
+            return
+        title = "".join(c for c in clean(window_title(realm, name)) if c not in "\n\t")
+        out.write(f"\x1b]0;{title}\x07")
+        out.flush()
+    except Exception:  # an odd name, a closed terminal
+        pass
 
 
 def role_of(name) -> str:
