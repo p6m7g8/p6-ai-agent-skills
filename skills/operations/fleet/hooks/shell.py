@@ -10,9 +10,10 @@ SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
 # Words before the real command. The value is the options of that wrapper which take a separate argument.
 WRAPPERS = {"env": {"-u", "-C", "-S"}, "command": set(), "exec": {"-a"}, "nohup": set(), "builtin": set(),
             "time": set(), "nice": {"-n"}, "sudo": {"-u", "-g", "-h", "-p", "-C"}, "setsid": set(),
-            "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s"}, "timeout": {"-s", "-k"}, "stdbuf": set(),
-            "caffeinate": set(), "ionice": {"-c", "-n"}, "watch": {"-n"}}
+            "xargs": {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "--arg-file"},
+            "timeout": {"-s", "-k"}, "stdbuf": set(), "caffeinate": set(), "ionice": {"-c", "-n"}, "watch": {"-n"}}
 KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "{", "}", "!", "case", "esac", "in"}
+COMPOUND = {"{", "(", "while", "until", "if", "for", "case", "select"}  # what a coproc name may come before
 BRACES = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")  # {a,b} and {1..3}: the shell expands them into several words
 DYN = "\x01"  # stands for text that only the shell can work out: $VAR, $(...), `...`
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
@@ -244,6 +245,13 @@ def unwrap(words, depth):
         if head == "function":  # function NAME { ...; }: the body follows the name
             words = words[2:]
             continue
+        if head == "coproc":  # coproc [NAME] COMMAND: the name only comes before a compound command
+            words = words[2:] if len(words) > 2 and words[2] in COMPOUND else words[1:]
+            continue
+        if head.startswith(DYN) and BRACES.search(head) and any(
+                base(alt) == "fleet" for alt in re.findall(r"[^{},]+", head)):
+            yield ["fleet", DYN] + words[1:]  # {fleet,login} p6 runs fleet login p6
+            return
         wrap = WRAPPERS.get(base(head))
         if wrap is None:
             break

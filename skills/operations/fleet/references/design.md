@@ -253,10 +253,11 @@ For the `write` row: The user's own yes or no does not. The user answers with `f
 
 `hooks/guard.py` is a PreToolUse hook, declared in the `hooks` of `SKILL.md`, so it is active once the skill is used.
 It covers the Bash, Monitor, and AskUserQuestion tools. `hooks/shell.py`, beside it, reads the command: quotes,
-heredocs, `$(...)`, backticks, `bash -c`, `eval`, wrappers such as `env` and `nohup`, and chains. The guard then decides
-for each fleet command it finds. It prints `deny` or nothing, never `ask` or `allow`: an `ask` is a question put to the
-user through main, and it is not documented whether it still prompts in `bypassPermissions`, `dontAsk`, auto, or
-headless modes. Every deny has a one-line reason that says what main does instead.
+heredocs (the substitutions in a body, not the body as a script), `$(...)`, backticks, `bash -c`, `eval`, wrappers such
+as `env` and `nohup`, and chains. The guard then decides for each fleet command it finds. It prints `deny` or
+nothing, never `ask` or `allow`: an `ask` is a question put to the user through main, and it is not documented
+whether it still prompts in `bypassPermissions`, `dontAsk`, auto, or headless modes. Every deny has a one-line reason
+that says what main does instead.
 
 - `deny`: `login`, `decide`, `retry`, `top`, the commands `up` starts, any mention of `admin.sock` or `ledger.db`, use
   of
@@ -317,9 +318,10 @@ Limits:
   socket. The walls are the sandbox, the held state, and the gate's exact-payload yes.
 
 - It catches mistakes and is not a security wall. A shell script, an alias, a variable that holds `fleet`, or a program
-  that talks to the socket by itself gets past it. The walls are the sandbox, the held state, and the gate's
-  exact-payload
-  yes.
+  that talks to the socket by itself gets past it. So does a script given to a shell on its standard input
+  (`echo 'fleet login p6' | bash`, `bash <<<'...'`, `bash <<E ... E`): the guard reads the substitutions in a heredoc
+  body, but does not run the body as a script. This is accepted. The walls are the sandbox, the held state, and the
+  gate's exact-payload yes.
 - Input it cannot parse is denied only if it mentions `fleet`, `admin.sock`, or `ledger.db`, so that unrelated commands
   still run. A crash in the hook itself is handled the same way.
 - A hook that fails to start (for example a missing script) does not block anything. Not confirmed in the official docs.

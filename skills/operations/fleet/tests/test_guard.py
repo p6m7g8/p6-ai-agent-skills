@@ -40,6 +40,9 @@ DENIED = [
     'fleet $"login" p6', 'fleet $"dec"ide p6 1', "bash -c 'fleet $\"login\" p6'",  # locale strings
     "function f { fleet login p6; }; f", "function f() { fleet login p6; }; f", "function f { fleet retry p6 1; }",
     "echo \"it's\"; fleet login p6", "cat <<EOF\n$(fleet login p6)\nEOF",
+    "coproc fleet login p6", "coproc X { fleet login p6; }", "coproc { fleet login p6; }",  # coproc
+    "{fleet,login} p6", "{fleet,} login p6", "/x/{fleet,y} login p6",  # brace expansion in the command word
+    "echo p6 | xargs -a f fleet login", "xargs -a f fleet", "xargs --arg-file f fleet", "xargs --arg-file=f fleet",
     "fleet submit p6 'unclosed; fleet login p6",  # cannot be read, and plainly calls fleet
 ]
 DIRECTS = [
@@ -71,7 +74,7 @@ UNTOUCHED = [
     "fleet submit p6 t p -- --direct", "ls | grep fleet", "python3 script.py fleet login", "command -v fleet",
     "fleet --help", "fleet", "", "   ", "# fleet login p6", "echo done # fleet login p6",
     "bash -o posix -c 'echo hi'", "python3 -X dev script.py fleet login", "echo a | xargs echo",
-    "xargs fleet status p6",
+    "xargs fleet status p6", "coproc cat", "echo hi | bash", "fleet status", "xargs -a f echo",
     "echo {a,b} {1..3}", "ls x/{a,b}.txt", "fleet status {p6,x}", "echo '{login,p6}' \\{a,b\\}",
     "function f { echo hi; }; f", 'echo $"hello"',
     "fleet submit p6 t p 2>&1 | tail -3", "for f in a b; do echo $f; done", "echo $((1+2))", "echo \"it's\" 'a\"b'",
