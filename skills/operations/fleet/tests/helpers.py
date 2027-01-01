@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 
-from fleet import config  # noqa: E402
+from fleet import config, sandbox  # noqa: E402
 
 RAW = json.loads((ROOT / "realms/example.json").read_text())
 
@@ -24,3 +24,22 @@ class RealmCase(unittest.TestCase):
         self.addCleanup(os.environ.pop, "FLEET_STATE", None)
         self.addCleanup(os.environ.pop, "FLEET_CONFIG", None)
         self.realm = config.parse({**RAW, "name": "alpha"})
+
+
+class SandboxCase(RealmCase):
+    """A realm with the real sandbox installed once for each test class."""
+
+    @classmethod
+    def setUpClass(cls):
+        if sys.platform != "darwin" or not shutil.which("npm"):
+            raise unittest.SkipTest("needs macOS and node")
+        cls.shared = Path(tempfile.mkdtemp(prefix="flsrt", dir="/private/tmp"))
+        cls.addClassCleanup(shutil.rmtree, cls.shared, ignore_errors=True)
+        os.environ["FLEET_STATE"] = str(cls.shared)
+        sandbox.install(config.parse({**RAW, "name": "alpha"}))
+        os.environ.pop("FLEET_STATE")
+
+    def setUp(self):
+        super().setUp()
+        self.realm.state.mkdir(parents=True)
+        (self.realm.state / "srt").symlink_to(self.shared / "alpha/srt")
