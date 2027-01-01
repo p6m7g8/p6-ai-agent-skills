@@ -3,7 +3,7 @@ import json
 import re
 import subprocess
 
-SAFE = re.compile(r"^[\w./ -]+$")
+SAFE = re.compile(r"[\w./ -]+")
 
 OPEN = """on run argv
   set {theTitle, theCommand} to {item 1 of argv, item 2 of argv}
@@ -59,7 +59,7 @@ class Windows:
         self.path.chmod(0o600)
 
     def open(self, name, command):
-        if not SAFE.match(command) or not SAFE.match(name):
+        if not SAFE.fullmatch(command) or not SAFE.fullmatch(name):
             raise ValueError("window commands may hold only plain words and paths")
         window = int(self.run(OPEN, f"{self.realm.name} {name}", "exec " + command, *self.realm.color))
         self._save({**self.all(), name: window})

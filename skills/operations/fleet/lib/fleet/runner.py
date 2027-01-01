@@ -1,4 +1,5 @@
 """Runs in one iTerm window: takes a job, gives it a fresh sandboxed Claude, reports, repeats."""
+import contextlib
 import json
 import os
 import signal
@@ -67,6 +68,8 @@ def show(line: str, out=print) -> dict:
         event = json.loads(line)
     except json.JSONDecodeError:
         return {}
+    if not isinstance(event, dict):
+        return {}
     if event.get("type") == "assistant":
         for part in event.get("message", {}).get("content", []):
             if part.get("type") == "text":
@@ -76,6 +79,27 @@ def show(line: str, out=print) -> dict:
     return event if event.get("type") == "result" else {}
 
 
+@contextlib.contextmanager
+def beating(ask, job, lost=lambda: None, every=20):
+    """Keep the job's lease alive while the block runs. Calls lost if the broker has given the job away."""
+    over = threading.Event()
+
+    def beat():
+        while not over.wait(every):
+            try:
+                ask("beat", job_id=job["id"], lease=job["lease"])
+            except broker.Refused:
+                return lost()
+            except OSError:
+                pass  # the broker is restarting; the lease survives that
+
+    threading.Thread(target=beat, daemon=True).start()
+    try:
+        yield
+    finally:
+        over.set()
+
+
 def run_claude(realm, job, box, ask, token):
     """Returns (ok, result, cost, session)."""
     role = broker.KINDS[job["kind"]]
@@ -83,34 +107,23 @@ def run_claude(realm, job, box, ask, token):
     with open(box.with_suffix(box.suffix + ".err"), "w", encoding="utf-8") as errors:
         proc = sandbox.popen(realm, box, argv, token, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
                              text=True, start_new_session=True)
-        stopped = threading.Event()
 
         def stop():
-            stopped.set()
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
 
-        def keep_alive():
-            while proc.poll() is None and not stopped.wait(20):
-                try:
-                    ask("beat", job_id=job["id"], lease=job["lease"])
-                except broker.Refused:
-                    stop()
-                except OSError:
-                    pass  # the broker is restarting; the lease survives that
-
         timer = threading.Timer(JOB_LIMIT, stop)
         timer.start()
-        threading.Thread(target=keep_alive, daemon=True).start()
         try:
-            proc.stdin.write(prompt_for(job, ask))
-            proc.stdin.close()
-            final = {}
-            for line in proc.stdout:
-                final = show(line) or final
-            proc.wait()
+            with beating(ask, job, stop):
+                proc.stdin.write(prompt_for(job, ask))
+                proc.stdin.close()
+                final = {}
+                for line in proc.stdout:
+                    final = show(line) or final
+                proc.wait()
         finally:
             timer.cancel()
             stop()
@@ -129,13 +142,16 @@ def step(realm, name, role, ask, token, wait=30, run=run_claude, save=handover.s
     print(f"\n=== #{job['id']} {clean(job['title'])}  ({job['model']}, attempt {job['attempt']})", flush=True)
     try:
         box = sandbox.prepare(realm, job["id"], job["attempt"])
-        fill(realm, job, box, ask)
+        with beating(ask, job):
+            fill(realm, job, box, ask)
         ok, result, cost, session = run(realm, job, box, ask, token)
-    except (OSError, ValueError, subprocess.SubprocessError, sandbox.SandboxError, KeyError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError, sandbox.SandboxError, KeyError,
+            broker.Refused) as exc:
         ok, result, cost, session = False, f"could not run: {exc}", 0.0, ""
     try:
         if ok and job["kind"] == "work":
-            save(realm, box)
+            with beating(ask, job):
+                save(realm, box)
     except (OSError, ValueError, sandbox.SandboxError) as exc:
         ok, result = False, f"could not keep the work: {exc}"
     try:
