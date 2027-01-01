@@ -14,6 +14,7 @@ from .gate import Gate, Refused, check_requests
 
 KINDS = {"plan": "dispatcher", "work": "worker", "check": "checker"}
 LOST_AFTER = 120
+ENDED = ("done", "failed", "cancelled", "review")
 MAX_ATTEMPTS = 3
 MAX_PLAN = 12
 MAX_LINE = 1_000_000
@@ -148,9 +149,9 @@ class Broker(Gate):
                     check_requests(self.realm, job, writes)
                 except Refused as exc:
                     ok, result = False, f"bad write request: {exc}"
-            self.db.execute("UPDATE jobs SET lease = '', finished = ?, result = ?, cost = cost + ?, session = ?,"
+            self.db.execute("UPDATE jobs SET lease = '', result = ?, cost = cost + ?, session = ?,"
                             " writes = ? WHERE id = ?",
-                            (now, result, float(cost), session, json.dumps(list(writes)), job_id))
+                            (result, float(cost), session, json.dumps(list(writes)), job_id))
             self.db.execute("INSERT INTO spend VALUES (?, ?, ?)", (now, job_id, float(cost)))
             if not ok:
                 self._retry(job, result)
@@ -167,7 +168,8 @@ class Broker(Gate):
             return self.job(job_id)["state"]
 
     def _set(self, job_id, state, note):
-        self.db.execute("UPDATE jobs SET state = ? WHERE id = ?", (state, job_id))
+        ended = time.time() if state in ENDED else None
+        self.db.execute("UPDATE jobs SET state = ?, finished = ? WHERE id = ?", (state, ended, job_id))
         self.log(job_id, note)
 
     def _retry(self, job, why):
@@ -256,8 +258,16 @@ class Broker(Gate):
                 raise Refused(f"job {job_id} already ended")
             if job["state"] == "running":
                 self._charge_unknown(job)
-            self.db.execute("UPDATE jobs SET lease = '', finished = ? WHERE id = ?", (time.time(), job_id))
+            self.db.execute("UPDATE jobs SET lease = '' WHERE id = ?", (job_id,))
             self._set(job_id, "cancelled", "cancelled")
+            self._cancel_dependents(job_id)
+
+    def _cancel_dependents(self, job_id):
+        """A cancelled job cannot be retried, so what needs it could only wait forever."""
+        for row in self.db.execute("SELECT id, needs FROM jobs WHERE state = 'queued'").fetchall():
+            if job_id in json.loads(row["needs"]) and self.job(row["id"])["state"] == "queued":
+                self._set(row["id"], "cancelled", f"cancelled with #{job_id}, which it needs")
+                self._cancel_dependents(row["id"])
 
     def quit(self):
         self.stop.set()

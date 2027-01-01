@@ -7,7 +7,8 @@ import sys
 import time
 from pathlib import Path
 
-from . import broker, config, gate, github_writer, handover, launcher, runner, sandbox, secret, slack_dm, top
+from . import (broker, config, gate, github_writer, handover, launcher, ledger, prune, runner, sandbox, secret,
+               slack_dm, top)
 
 BIN = Path(__file__).resolve().parents[2] / "bin/fleet"
 
@@ -129,6 +130,13 @@ def decide(realm, args):
                           by="terminal"))
 
 
+def clear(realm, args):
+    if args.days < 1:
+        raise SystemExit("fleet: --days must be at least 1")
+    gone = prune.prune(realm, args.days)
+    print(f"removed the folders of {len(gone)} old jobs")
+
+
 def status(realm, args):
     for _, line in top.render(realm, top.snapshot(realm), 120, everything=True)[0][:-1]:
         print(line.rstrip())
@@ -163,6 +171,7 @@ def main(argv=None):
     add("retry", lambda r, a: broker.call(r.socket, "retry", job_id=a.id), "give a failed job more tries"
         ).add_argument("id", type=int)
     add("decide", decide, "see one write in full, then say yes or no").add_argument("id", type=int)
+    add("prune", clear, "delete the folders of jobs that ended long ago").add_argument("--days", type=int, default=30)
     add("status", status, "print the fleet once")
     add("top", lambda r, a: top.run(r, launcher.Windows(r)), "watch the fleet")
     add("broker", lambda r, a: broker.serve(r), "run the broker (started by up)")
@@ -175,7 +184,7 @@ def main(argv=None):
     try:
         args.run(config.load(args.realm), args)
     except (config.ConfigError, handover.HandoverError, sandbox.SandboxError, broker.Refused,
-            broker.ledger.VersionError) as exc:
+            ledger.VersionError) as exc:
         raise SystemExit(f"fleet: {exc}") from None
     except (FileNotFoundError, ConnectionError) as exc:
         raise SystemExit(f"fleet: is it up? ({exc})") from None

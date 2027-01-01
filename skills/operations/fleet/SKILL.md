@@ -29,6 +29,7 @@ Run `bin/fleet` from this folder.
 | Read a result | `fleet show REALM ID` |
 | Copy its files to a new folder | `fleet get REALM ID FOLDER` |
 | See and answer a write request | the user runs `fleet decide REALM ID` |
+| Free disk space from old jobs | `fleet prune REALM --days 30` |
 | Stop | `fleet down REALM` |
 
 `fleet top REALM` is for people; it opens by itself with `fleet up`.
