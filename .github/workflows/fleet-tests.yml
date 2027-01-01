@@ -1,0 +1,29 @@
+name: fleet-tests
+
+on:
+  pull_request: {}
+  merge_group: {}
+  push:
+    branches:
+      - gh-readonly-queue/**
+
+permissions:
+  contents: read
+
+jobs:
+  fleet-tests:
+    # Linux on purpose: macOS runners cost more. The sandbox tests need a Mac, skip here, and are run by hand.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: skills/operations/fleet
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Test
+        run: python3 -B -m unittest discover -s . -t . -v

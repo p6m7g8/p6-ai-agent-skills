@@ -1,0 +1,14 @@
+{
+  "name": "example",
+  "color": [2000, 6000, 12000],
+  "max_workers": 3,
+  "models": {
+    "dispatcher": "claude-opus-5-6",
+    "worker": "claude-sonnet-5-5",
+    "checker": "claude-opus-5-5"
+  },
+  "job_budget_usd": 2,
+  "day_budget_usd": 20,
+  "repos": { "demo": "~/src/demo" },
+  "domains": []
+}
