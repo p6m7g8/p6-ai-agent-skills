@@ -137,12 +137,32 @@ class FlowTest(RealmCase):
         role = (runner.ROLES / "worker.md").read_text()
         self.assertEqual((box / "role.md").read_text(), role)
         self.assertFalse(any(role in part for part in seen))
+        self.assertNotIn("--effort", seen)
+        seen.clear()
+        self.realm = config.parse({**RAW, "name": "alpha", "efforts": {"worker": "high", "checker": "low"}})
+        with mock.patch.object(runner.sandbox, "popen", fake), \
+                mock.patch.object(runner.sandbox.shutil, "which", lambda name: "/bin/echo"):
+            runner.run_claude(self.realm, job, box, self.ask, "")
+        self.assertEqual(seen[seen.index("--effort") + 1], "high")
 
     def test_model_output_cannot_drive_the_terminal(self):
         out = []
         runner.show(json.dumps({"type": "assistant", "message": {"content": [
             {"type": "text", "text": "hi\x1b]0;evil\x07"}]}}), out.append)
         self.assertEqual(out, ["hi]0;evil"])
+
+
+class WindowTitleTest(RealmCase):
+    def test_titles(self):
+        def title(name, **efforts):
+            return launcher.window_title(config.parse({**RAW, "name": "p6", "efforts": efforts}), name)
+
+        self.assertEqual(title("worker1", worker="high"), "p6 (worker) 1 [sonnet-5-5/high]")
+        self.assertEqual(title("worker1"), "p6 (worker) 1 [sonnet-5-5/default]")
+        self.assertEqual(title("checker12", checker="xhigh"), "p6 (checker) 12 [opus-5-5/xhigh]")
+        self.assertEqual(title("search.worker2", worker="low"), "p6 (worker) 2 [sonnet-5-5/low] search")
+        self.assertEqual(title("v2-api9.dispatcher1"), "p6 (dispatcher) 1 [opus-5-6/default] v2-api9")
+        self.assertEqual(title("top", worker="high"), "p6 (top)")
 
 
 class WindowsTest(RealmCase):
@@ -159,6 +179,13 @@ class WindowsTest(RealmCase):
         self.w.close("worker1")
         self.assertEqual(self.calls[-1], (launcher.CLOSE, 42))
         self.assertEqual(self.w.all(), {})
+
+    def test_title_goes_to_osascript_as_an_argument(self):
+        self.w.open("search.worker1", "/x/fleet worker alpha search.worker1 worker")
+        script, title, *_ = self.calls[-1]
+        self.assertEqual(title, "alpha (worker) 1 [sonnet-5-5/default] search")
+        self.assertNotIn("alpha", script)
+        self.assertEqual(self.w.all(), {"search.worker1": 42})
 
     def test_refuses_shell_tricks(self):
         for bad in ("x; rm -rf y", "x $(y)", "x\ny", "x\n", 'x "y"'):

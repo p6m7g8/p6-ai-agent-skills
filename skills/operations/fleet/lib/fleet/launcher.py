@@ -44,6 +44,17 @@ def osascript(script, *args):
     return done.stdout.strip()
 
 
+def window_title(realm, name):
+    """The title shown on a window: `REALM (role) N [model/effort]`, then the epic for a group. Display only."""
+    if name == "top":
+        return f"{realm.name} (top)"
+    epic, _, short = name.rpartition(".")  # an epic name holds no dot
+    role, number = re.fullmatch(r"([a-z]+)(\d+)", short).groups()
+    model = realm.models[role].removeprefix("claude-")
+    title = f"{realm.name} ({role}) {number} [{model}/{realm.efforts.get(role, 'default')}]"
+    return f"{title} {epic}" if epic else title
+
+
 class Windows:
     """Remembers the windows this fleet opened, so it never touches any other."""
 
@@ -63,7 +74,7 @@ class Windows:
     def open(self, name, command):
         if not SAFE.fullmatch(command) or not SAFE.fullmatch(name):
             raise ValueError("window commands may hold only plain words and paths")
-        window = int(self.run(OPEN, f"{self.realm.name} {name}", "exec " + command, *self.realm.color))
+        window = int(self.run(OPEN, window_title(self.realm, name), "exec " + command, *self.realm.color))
         self._save({**self.all(), name: window})
         return window
 

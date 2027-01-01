@@ -58,6 +58,15 @@ fleet submit p6 "Search" "Build ..." --epic search
 `fleet submit` gives the goal to a dispatcher. `--direct` skips it for one plain job outside any epic. The broker refuses
 direct work in an epic, so an epic has one owner.
 
+Each window is titled `REALM (role) N [model/effort]`, for example `p6 (worker) 1 [sonnet-5-5/high]`. A window in an epic
+group adds the epic name at the end, and `top` is just `p6 (top)`. The model is the one in `models` for that role,
+without `claude-`. The effort is the realm's `efforts` entry for the role, or `default` when there is none. Only the
+title changes: the window names (`search.worker1`) stay the keys for focus, close, `down --epic`, and the ledger.
+
+`efforts` in the realm config is optional. It maps any of `dispatcher`, `worker`, and `checker` to `low`, `medium`,
+`high`, `xhigh`, or `max`, and a job run by that role passes it to Claude as `--effort`. A role without an entry passes
+no flag, so Claude uses its own default.
+
 ## Walls
 
 Claude runs with permission prompts off, so the sandbox is the boundary. It wraps the whole Claude process using

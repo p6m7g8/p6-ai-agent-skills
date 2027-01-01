@@ -12,12 +12,13 @@ CLOUD = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 CAN_ALLOW = {"github.draft_pr"}
 ROLES = ("dispatcher", "worker", "checker")
 KEYS = {"name", "color", "max_workers", "models", "job_budget_usd", "day_budget_usd", "repos", "domains",
-        "github", "allow", "slack_user", "inputs", "gws_config", "research", "lookups", "atlassian"}
+        "github", "allow", "slack_user", "inputs", "gws_config", "research", "lookups", "atlassian", "efforts"}
 INPUTS = ("gcal",)
 # Each source, and the setting it needs besides its token.
 LOOKUPS = {"gmail": "gws_config", "gcal": "gws_config", "gdrive": "gws_config", "jira": "atlassian",
            "confluence": "atlassian", "hubspot": "", "rocketlane": "", "intercom": ""}
 RESEARCH = ("off", "ask", "free")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # the values of claude --effort
 
 
 class ConfigError(ValueError):
@@ -42,6 +43,7 @@ class Realm:
     research: str = "off"
     lookups: tuple = ()
     atlassian: dict = field(default_factory=dict)
+    efforts: dict = field(default_factory=dict)
 
     @property
     def state(self) -> Path:
@@ -114,9 +116,13 @@ def parse(raw: dict) -> Realm:
     if atlassian and not (isinstance(atlassian, dict) and set(atlassian) == {"cloud_id", "user"}
                           and CLOUD.match(str(atlassian["cloud_id"])) and "@" in str(atlassian["user"])):
         raise ConfigError("atlassian takes exactly cloud_id, a UUID, and user, an email address")
+    efforts = raw.get("efforts", {})
+    if not isinstance(efforts, dict) or not all(r in ROLES for r in efforts) \
+            or not all(isinstance(e, str) and e in EFFORTS for e in efforts.values()):
+        raise ConfigError(f"efforts must map some of {ROLES} to one of {EFFORTS}")
     return Realm(name, color, dict(models), workers, float(budgets[0]), float(budgets[1]), repos, domains,
                  dict(github), allow, user, inputs, str(Path(gws).expanduser()) if gws else "",
-                 research, lookups, dict(atlassian))
+                 research, lookups, dict(atlassian), dict(efforts))
 
 
 def load(name: str) -> Realm:

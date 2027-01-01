@@ -147,7 +147,8 @@ def run_claude(realm, job, box, ask, token):
     # The role goes in a file, not on the command line: software that inspects command lines may kill the program.
     brief = box / "role.md"
     shutil.copyfile(ROLES / f"{role}.md", brief)
-    argv = sandbox.claude_argv(job["model"], realm.job_budget_usd, brief, web)
+    argv = sandbox.claude_argv(job["model"], realm.job_budget_usd, brief, web,
+                              realm.efforts.get(broker.KINDS[job["kind"]], ""))
     with open(box.with_suffix(box.suffix + ".err"), "w", encoding="utf-8") as errors:
         proc = sandbox.popen(realm, box, argv, token, web, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
                              text=True, start_new_session=True)
