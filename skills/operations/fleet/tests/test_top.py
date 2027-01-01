@@ -2,10 +2,14 @@ import time
 
 from .helpers import RealmCase
 
-from fleet import broker, top
+from fleet import broker, ledger, top
 
 
 class TopTest(RealmCase):
+    def test_a_realm_never_started_says_so(self):
+        with self.assertRaisesRegex(ledger.VersionError, "never been started"):
+            top.snapshot(self.realm)
+
     def test_view_shows_trouble_first_and_spots_dead_workers(self):
         b = broker.Broker(self.realm)
         self.addCleanup(b.db.close)
@@ -30,10 +34,6 @@ class TopTest(RealmCase):
         b.db.execute("INSERT INTO spend (ts, usd) VALUES (?, 3)", (time.time(),))
         lines = top.render(self.realm, top.snapshot(self.realm), 100)[0]
         self.assertIn("$3.00 per job finished today", lines[2][1])
-
-    def test_says_so_when_the_fleet_never_started(self):
-        with self.assertRaises(FileNotFoundError):
-            top.snapshot(self.realm)
 
     def test_selected_job_stays_on_the_screen(self):
         lines = list(range(40))

@@ -63,7 +63,7 @@ def connect(path: Path) -> sqlite3.Connection:
 
 def read_only(path: Path) -> sqlite3.Connection:
     if not path.exists():
-        raise FileNotFoundError(f"no ledger at {path}")
+        raise VersionError("this realm has never been started; run fleet up first")
     db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, isolation_level=None)
     db.row_factory = sqlite3.Row
     return db

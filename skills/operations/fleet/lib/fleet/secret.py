@@ -7,6 +7,11 @@ HELP = {
     "claude": "In another window run `claude setup-token`, then paste the token here. It is not shown.",
     "github": "Paste a fine-grained GitHub token limited to this realm's repos, with Contents and Pull requests"
               " set to read and write and nothing else. It is not shown.",
+    "atlassian": "Paste an Atlassian API token with scopes, and give it only read:jira-work and search:confluence."
+                 " It is not shown.",
+    "hubspot": "Paste a HubSpot private app token that can only read companies and deals. It is not shown.",
+    "rocketlane": "Paste a Rocketlane API key. It is not shown.",
+    "intercom": "Paste an Intercom access token that can only read articles. It is not shown.",
     "slack-bot": "Paste the Slack bot token. See references/slack.md. It is not shown.",
     "slack-app": "Paste the Slack app-level token. See references/slack.md. It is not shown.",
 }
