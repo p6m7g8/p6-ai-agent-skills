@@ -53,7 +53,10 @@ def step(realm, ask, token, do=draft_pr):
         ok, result = True, do(realm, row, token)
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
         ok, result = False, f"{type(exc).__name__}: {exc}"
-    ask("finish_write", write_id=row["id"], ok=ok, result=result)
+    try:
+        ask("finish_write", write_id=row["id"], ok=ok, result=result)
+    except broker.Refused as exc:
+        print(f"D{row['id']} was already given up on: {exc}", flush=True)  # it stays unsure; later writes still run
     return result
 
 

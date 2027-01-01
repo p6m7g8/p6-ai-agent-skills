@@ -1,14 +1,13 @@
 """The `fleet` command."""
 import argparse
 import fcntl
-import json
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from . import broker, config, gate, github_writer, handover, launcher, runner, sandbox, secret, top
+from . import broker, config, gate, github_writer, handover, launcher, runner, sandbox, secret, slack_dm, top
 
 BIN = Path(__file__).resolve().parents[2] / "bin/fleet"
 
@@ -74,6 +73,8 @@ def up(realm, args):
     start_broker(realm)
     if realm.github and secret.have(realm, "github"):
         background(realm, "github-writer")
+    if realm.slack_user and secret.have(realm, "slack-bot") and secret.have(realm, "slack-app"):
+        background(realm, "slack")
     windows = launcher.Windows(realm)
     plan = [("top", f"{BIN} top {realm.name}")]
     plan += [(n, f"{BIN} worker {realm.name} {n} {n.rstrip('0123456789')}") for n in
@@ -164,6 +165,7 @@ def main(argv=None):
     add("top", lambda r, a: top.run(r, launcher.Windows(r)), "watch the fleet")
     add("broker", lambda r, a: broker.serve(r), "run the broker (started by up)")
     add("github-writer", only_one(github_writer.loop), "open approved pull requests (started by up)")
+    add("slack", only_one(slack_dm.loop), "connect the Slack DM (started by up)")
     work = add("worker", lambda r, a: runner.loop(r, a.name, a.role), "run one worker (started by up)")
     work.add_argument("name")
     work.add_argument("role", choices=config.ROLES)

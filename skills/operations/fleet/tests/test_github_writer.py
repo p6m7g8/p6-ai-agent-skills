@@ -83,6 +83,17 @@ class GithubWriterTest(SandboxCase):
         self.assertEqual((body["draft"], body["base"]), (True, "main"))
         self.assertEqual(self.b.write(1)["state"], "written")
 
+    def test_a_write_given_up_on_does_not_stop_the_writer(self):
+        row = self.work()
+        self.b.decide(1, row["sha"], True, "me")
+
+        def slow(realm, row, token):
+            self.b.expire(row["expires"] + 9999)
+            return "https://example/pull/1"
+
+        github_writer.step(self.realm, self.ask, "tok", slow)
+        self.assertEqual(self.b.write(1)["state"], "unsure")
+
     def test_never_overwrites_a_branch(self):
         row = self.work()
         git(self.hub, "branch", "fleet/job-1", "main")

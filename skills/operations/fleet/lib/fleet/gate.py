@@ -111,22 +111,19 @@ class Gate:
                 self.ready.wait(left)
 
     def _claim_write(self, group):
-        ready = "SELECT 1 FROM writes WHERE state = 'approved' AND action LIKE ?"
+        ready = "SELECT * FROM writes WHERE state = 'approved' AND action LIKE ? ORDER BY id"
         if not self.db.execute(ready, (group + ".%",)).fetchone():
             return None
         with self.change():
-            row = self.db.execute("SELECT * FROM writes WHERE state = 'approved' AND action LIKE ? ORDER BY id LIMIT 1",
-                                  (group + ".%",)).fetchone()
-            if row is None:
-                return None
-            if digest(row["action"], row["payload"]) != row["sha"]:
-                self._move(row["id"], "denied", "the stored payload no longer matches its approval")
-                return None
-            if row["expires"] < time.time():
-                self._move(row["id"], "expired", "approved, but too old to run")
-                return None
-            self._move(row["id"], "running", "writing")
-            return {**dict(row), "attempt": self.job(row["job"])["attempt"]}
+            for row in self.db.execute(ready, (group + ".%",)).fetchall():
+                if digest(row["action"], row["payload"]) != row["sha"]:
+                    self._move(row["id"], "denied", "the stored payload no longer matches its approval")
+                elif row["expires"] < time.time():
+                    self._move(row["id"], "expired", "approved, but too old to run")
+                else:
+                    self._move(row["id"], "running", "writing")
+                    return {**dict(row), "attempt": self.job(row["job"])["attempt"]}
+        return None
 
     def finish_write(self, write_id, ok, result):
         with self.change():
