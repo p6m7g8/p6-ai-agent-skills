@@ -7,8 +7,8 @@ import sys
 import time
 from pathlib import Path
 
-from . import (broker, config, gate, github_writer, handover, inbox, launcher, ledger, prune, runner, sandbox,
-               secret, slack_dm, top)
+from . import (broker, config, gate, github_writer, handover, inbox, launcher, ledger, prune, reader, runner,
+               sandbox, secret, slack_dm, top)
 
 BIN = Path(__file__).resolve().parents[2] / "bin/fleet"
 
@@ -78,6 +78,8 @@ def up(realm, args):
         background(realm, "slack")
     if realm.inputs:
         background(realm, "inbox")
+    if realm.lookups:
+        background(realm, "reader")
     windows = launcher.Windows(realm)
     broker.check_epic(args.epic)
     if max(args.workers, args.checkers) > realm.max_workers or min(args.workers, args.checkers) < 1:
@@ -198,6 +200,7 @@ def main(argv=None):
     add("broker", lambda r, a: broker.serve(r), "run the broker (started by up)")
     add("github-writer", only_one(github_writer.loop), "open approved pull requests (started by up)")
     add("inbox", only_one(inbox.loop), "bring in outside items (started by up)")
+    add("reader", only_one(reader.loop), "answer lookups with this realm's logins (started by up)")
     add("slack", only_one(slack_dm.loop), "connect the Slack DM (started by up)")
     work = add("worker", lambda r, a: runner.loop(r, a.name, a.role, a.epic), "run one worker (started by up)")
     work.add_argument("name")
