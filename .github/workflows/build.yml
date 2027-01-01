@@ -2,7 +2,13 @@ name: Build
 
 on:
   pull_request: {}
+  merge_group: {}
   workflow_dispatch: {}
+  # The merge queue needs `build` to report on the queue ref; mirror the
+  # push-on-queue-ref trigger the review workflows already use.
+  push:
+    branches:
+      - gh-readonly-queue/**
 
 jobs:
   build:
