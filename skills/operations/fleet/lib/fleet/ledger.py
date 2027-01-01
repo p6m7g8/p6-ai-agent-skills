@@ -62,6 +62,8 @@ def connect(path: Path) -> sqlite3.Connection:
     db.execute("PRAGMA synchronous=FULL")
     db.executescript(f"BEGIN; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;")
     add_missing(db)
+    if 0 < found < 5:  # alerts began at version 5; a budget already spent must not be announced as news
+        db.execute("INSERT OR IGNORE INTO seen VALUES (?, ?)", (budget_key(), time.time()))
     path.chmod(0o600)
     return db
 
@@ -77,6 +79,11 @@ def read_only(path: Path) -> sqlite3.Connection:
 def midnight() -> float:
     now = time.localtime()
     return time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+def budget_key() -> str:
+    """The `seen` key that says today's spent budget has been announced."""
+    return "budget:" + time.strftime("%Y-%m-%d")
 
 
 def spent_today(db: sqlite3.Connection) -> float:

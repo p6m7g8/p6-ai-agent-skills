@@ -260,6 +260,7 @@ class Broker(Gate):
                 self._set(job_id, "held", "strangers may have written this answer; a person must accept it")
             else:
                 self._set(job_id, "done", "done")
+            self._budget_alert()
             return self.job(job_id)["state"]
 
     def _set(self, job_id, state, note):
@@ -295,6 +296,21 @@ class Broker(Gate):
                     "failed": f"tell the user; they can read why with {show}",
                     "review": f"tell the user a person must look, with {show}"}[state]
             self._alert(state, job_id, f"#{job_id}{title} {state}: {step}")
+
+    def budget_check(self):
+        """Tell main once a day when the day budget is spent and work is waiting for it."""
+        with self.change():
+            self._budget_alert()
+
+    def _budget_alert(self):
+        if ledger.spent_today(self.db) < self.realm.day_budget_usd:
+            return
+        rows = self.db.execute("SELECT * FROM jobs WHERE state = 'queued'").fetchall()
+        if not any(ledger.waiting_for(self.db, r, float("inf")) == "" for r in rows):
+            return
+        if self.db.execute("INSERT OR IGNORE INTO seen VALUES (?, ?)", (ledger.budget_key(), time.time())).rowcount:
+            self._alert("budget", None, f"day budget spent with work waiting: tell the user; it resumes tomorrow, or "
+                        f"when the user raises day_budget_usd for {self.realm.name}")
 
     def _retry(self, job, why):
         """Run again, unless it may have written something or has used its attempts."""
@@ -506,6 +522,7 @@ def serve(realm):
         while True:
             broker.reap()
             broker.expire()
+            broker.budget_check()
             if broker.stop.wait(10):
                 time.sleep(0.2)  # let the answer to `quit` go out
                 return
