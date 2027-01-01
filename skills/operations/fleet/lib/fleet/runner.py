@@ -14,6 +14,8 @@ from .handover import clean, quiet_git
 
 ROLES = Path(__file__).resolve().parents[2] / "roles"
 JOB_LIMIT = 30 * 60
+STOP_WAIT = 15  # seconds a cut off run gets to end on SIGTERM; its sandbox program must kill all that is left
+FINISH_PAUSE, FINISH_FOR = 2, broker.LOST_AFTER  # how a result waits out a restarting broker
 
 
 class BudgetStop(str):
@@ -24,12 +26,64 @@ def box_of(realm, job) -> Path:
     return realm.state / "jobs" / f"{job['id']}.{job['attempt']}"
 
 
-def resume(realm, job, box, work) -> int:
+def running_as(pid, box) -> bool:
+    """Whether the live process with this id was started for this box: its command line holds exactly `<box>.json`."""
+    try:
+        line = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
+                              timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return f" {box.with_suffix(box.suffix + '.json')} " in f" {line.strip()} "
+
+
+def stop_run(marker: Path, box) -> None:
+    """End what a dead attempt may have left running. Only a process that still matches its marker is signalled."""
+    try:
+        pid = int(marker.read_text().strip())
+    except (OSError, ValueError):
+        return
+    if pid <= 1 or not running_as(pid, box):
+        return
+    for sig, wait in ((signal.SIGTERM, STOP_WAIT), (signal.SIGKILL, 5)):
+        try:
+            if os.getpgid(pid) != pid:
+                return
+            os.killpg(pid, sig)
+        except OSError:
+            return
+        end = time.monotonic() + wait
+        while running_as(pid, box):
+            if time.monotonic() > end:
+                break
+            time.sleep(0.1)
+        else:
+            return
+
+
+def salvage(realm, old, save=handover.save) -> bool:
+    """Make an archive of an attempt whose run was cut off, if its marker shows the box was filled and a run began."""
+    marker = change.beside(old, "run")
+    if handover.archive_of(old).is_file():
+        return True
+    if not marker.is_file() or marker.is_symlink() or old.is_symlink() or not old.is_dir():
+        return False
+    stop_run(marker, old)
+    try:
+        save(realm, old)
+    except (OSError, ValueError, subprocess.SubprocessError, sandbox.SandboxError):
+        return False
+    return handover.archive_of(old).is_file()
+
+
+def resume(realm, job, box, work, save=handover.save) -> int:
     """Start from the newest earlier attempt that left a whole archive. The restored repo is never run or written."""
     for past in range(job["attempt"] - 1, 0, -1):
         old = realm.state / "jobs" / f"{job['id']}.{past}"
         base = change.beside(old, "base")
-        if not handover.archive_of(old).is_file() or (job["repo"] in realm.github and not base.is_file()):
+        if job["repo"] in realm.github and not base.is_file():
+            continue
+        cut = not handover.archive_of(old).is_file()
+        if cut and not salvage(realm, old, save):
             continue
         work.rmdir()
         try:
@@ -40,12 +94,12 @@ def resume(realm, job, box, work) -> int:
             shutil.rmtree(work, ignore_errors=True)
             work.mkdir(mode=0o700)
             continue
-        job["resumed"] = past
+        job["resumed"], job["cut"] = past, cut
         return past
     return 0
 
 
-def fill(realm, job, box, ask):
+def fill(realm, job, box, ask, save=handover.save):
     """Put the starting files in the box: a clone of the repo, or the work to be checked."""
     work = box / "work"
     if job["kind"] == "check":
@@ -59,7 +113,8 @@ def fill(realm, job, box, ask):
         (box / "requests/writes.json").write_text(json.dumps(writes, indent=2))
         return
     handover.archive_of(box).unlink(missing_ok=True)  # an id used twice must not bring back another job's work
-    if resume(realm, job, box, work):
+    change.beside(box, "run").unlink(missing_ok=True)  # a marker says this very box was filled and run
+    if resume(realm, job, box, work, save):
         pass
     elif job["repo"] in realm.github:
         change.start(realm.repos[job["repo"]], box, f"fleet/job-{job['id']}")
@@ -104,6 +159,9 @@ def prompt_for(realm, job, ask) -> str:
         parts.append(f"This folder already holds the work of attempt {job['resumed']}, which may be unfinished. Look at"
                      " its commits and files first, fix only what is listed as wrong, finish what is missing, and do"
                      " not redo the rest. ../requests is empty: write your request again if the job calls for one.")
+        if job.get("cut"):
+            parts.append("That run was cut off. Run `git status` and `git fsck` first, and you may remove a leftover"
+                         " .git/*.lock file.")
     if job["feedback"] or job.get("reasons", "[]") != "[]":
         parts.append("An earlier attempt did not pass. What was wrong, oldest first:\n" + "\n".join(
             f"- attempt {one['attempt']}: {one['text']}" for one in broker.reasons_of(job)))
@@ -196,6 +254,7 @@ def run_claude(realm, job, box, ask, token):
         timer = threading.Timer(JOB_LIMIT, stop)
         timer.start()
         try:
+            change.beside(box, "run").write_text(str(proc.pid))  # the box was whole, and a run began
             with beating(ask, job, stop):
                 proc.stdin.write(prompt_for(realm, job, ask))
                 proc.stdin.close()
@@ -223,6 +282,19 @@ def run_claude(realm, job, box, ask, token):
     return True, str(final.get("result", "")), cost, session
 
 
+def finish(ask, job, args):
+    """Send the result, and try again while the broker is away: the lease survives a restart."""
+    end = time.monotonic() + FINISH_FOR
+    with beating(ask, job):
+        while True:
+            try:
+                return ask("finish", job_id=job["id"], lease=job["lease"], **args)
+            except OSError:
+                if time.monotonic() >= end:
+                    raise
+                time.sleep(FINISH_PAUSE)
+
+
 def step(realm, name, role, ask, token, wait=30, run=run_claude, save=handover.save, epic=""):
     """Take and finish one job. Returns the job, or None when there was nothing to do."""
     job = ask("claim", worker=name, role=role, wait=wait, epic=epic)
@@ -236,7 +308,7 @@ def step(realm, name, role, ask, token, wait=30, run=run_claude, save=handover.s
     try:
         box = sandbox.prepare(realm, job["id"], job["attempt"])
         with beating(ask, job):
-            fill(realm, job, box, ask)
+            fill(realm, job, box, ask, save)
         ok, result, cost, session = run(realm, job, box, ask, token)
         ran = True
     except (OSError, ValueError, subprocess.SubprocessError, sandbox.SandboxError, KeyError,
@@ -257,8 +329,8 @@ def step(realm, name, role, ask, token, wait=30, run=run_claude, save=handover.s
     except (OSError, ValueError, subprocess.SubprocessError, sandbox.SandboxError) as exc:
         ok, result = False, f"could not keep the work: {exc}"
     try:
-        state = ask("finish", job_id=job["id"], lease=job["lease"], ok=ok, result=result, cost=cost, session=session,
-                    writes=writes, budget=isinstance(result, BudgetStop))
+        state = finish(ask, job, dict(ok=ok, result=result, cost=cost, session=session, writes=writes,
+                                      budget=isinstance(result, BudgetStop)))
         if plan:
             board.safely(board.closed, realm, job, before or set(), cost)
         else:

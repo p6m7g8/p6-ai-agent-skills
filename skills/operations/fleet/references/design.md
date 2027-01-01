@@ -157,6 +157,13 @@ failed with `could not run` is not packed, because its box may be half filled.
 A retry of a `work` job starts from the newest earlier attempt that left an archive, restored with `.git` and never
 touched by git outside a sandbox (a resumed start writes nothing through its paths). An attempt with no archive, or a
 broken one, is passed over; with none usable the start is fresh. A GitHub repo's `base` file is copied from that box.
+If the runner or the Mac died mid run, no archive exists, so it is made lazily when the next attempt starts. Once
+Claude is started, a marker `ID.N.run` with its process id is written beside the box; its presence means the box was
+completely filled. A box with no marker is never salvaged. For one with a marker and no archive, the retry signals
+the recorded process group (SIGTERM, then SIGKILL) only if that pid's command line still holds exactly `ID.N.json`,
+then packs the box with `handover.save`, inside its own sandbox. A failed pack passes that attempt over. The prompt
+then says the run was cut off, so the worker checks `git status` and `git fsck` first. A result that cannot reach a
+restarting broker is sent again for about the lease timeout, and a second send that is refused counts as dropped.
 The prompt then says the folder holds earlier work, which may be unfinished, so a small fix stays small. Each retry
 keeps the reasons of earlier attempts in the ledger's `reasons` column (each up to 4000 characters, no repeats, at most
 6; over that, the oldest runner reason goes first, and the oldest checker reason only when no runner one is left).
