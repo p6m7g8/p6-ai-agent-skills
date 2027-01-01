@@ -240,3 +240,17 @@ class BrokerTest(RealmCase):
         self.b.db.execute("PRAGMA user_version = 99")
         with self.assertRaises(ledger.VersionError):
             ledger.connect(self.realm.db)
+
+    def test_an_epic_keeps_its_jobs_to_its_own_workers(self):
+        plan = self.b.submit("goal", "p", kind="plan", epic="search")
+        self.assertIsNone(self.b.claim("t", "dispatcher"))
+        job = self.b.claim("t", "dispatcher", epic="search")
+        self.assertEqual(job["id"], plan)
+        self.b.finish(job["id"], job["lease"], True, '{"jobs": [{"title": "a", "prompt": "a"}]}')
+        self.assertIsNone(self.b.claim("t", "worker"))
+        work = self.b.claim("t", "worker", epic="search")
+        self.b.finish(work["id"], work["lease"], True)
+        self.assertIsNone(self.b.claim("t", "checker"))
+        self.assertEqual(self.b.claim("t", "checker", epic="search")["parent"], work["id"])
+        with self.assertRaises(broker.Refused):
+            self.b.submit("a", "p", epic="Bad name; rm")

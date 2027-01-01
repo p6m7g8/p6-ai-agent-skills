@@ -76,11 +76,15 @@ def up(realm, args):
     if realm.slack_user and secret.have(realm, "slack-bot") and secret.have(realm, "slack-app"):
         background(realm, "slack")
     windows = launcher.Windows(realm)
+    broker.check_epic(args.epic)
+    if max(args.workers, args.checkers) > realm.max_workers or min(args.workers, args.checkers) < 1:
+        raise SystemExit(f"{realm.name} allows 1 to {realm.max_workers} workers, and as many checkers")
+    prefix = f"{args.epic}." if args.epic else ""
     plan = [("top", f"{BIN} top {realm.name}")]
-    plan += [(n, f"{BIN} worker {realm.name} {n} {n.rstrip('0123456789')}") for n in
-             ["dispatcher1", *(f"worker{i + 1}" for i in range(args.workers or 1)), "checker1"]]
-    if (args.workers or 1) > realm.max_workers:
-        raise SystemExit(f"{realm.name} allows at most {realm.max_workers} workers")
+    for role, count in (("dispatcher", 1), ("worker", args.workers), ("checker", args.checkers)):
+        for n in range(1, count + 1):
+            command = f"{BIN} worker {realm.name} {prefix}{role}{n} {role}"
+            plan.append((f"{prefix}{role}{n}", command + (f" --epic {args.epic}" if args.epic else "")))
     for name, command in plan:
         if name not in windows.all():
             windows.open(name, command)
@@ -90,7 +94,11 @@ def up(realm, args):
 def down(realm, args):
     windows = launcher.Windows(realm)
     for name in list(windows.all()):
-        windows.close(name)
+        if not args.epic or name.startswith(f"{args.epic}."):
+            windows.close(name)
+    if args.epic:
+        print(f"{realm.name}: closed the windows of {args.epic}. Its queued jobs are kept.")
+        return
     if running(realm):
         broker.call(realm.socket, "quit")
     print(f"{realm.name} is down. Queued jobs are kept.")
@@ -99,7 +107,7 @@ def down(realm, args):
 def submit(realm, args):
     prompt = sys.stdin.read() if args.prompt == "-" else args.prompt
     job = broker.call(realm.socket, "submit", title=args.title, prompt=prompt, repo=args.repo,
-                      kind="plan" if args.plan else "work")
+                      kind="plan" if args.plan else "work", epic=args.epic)
     print(f"#{job}")
 
 
@@ -147,12 +155,17 @@ def main(argv=None):
     add("init", init, "install the sandbox for a realm")
     add("login", login, "store one of this realm's tokens in the Keychain").add_argument(
         "what", nargs="?", default="claude", choices=secret.HELP)
-    add("up", up, "open the fleet's windows").add_argument("--workers", type=int)
-    add("down", down, "close the fleet's windows and stop its broker")
+    open_up = add("up", up, "open the fleet's windows")
+    open_up.add_argument("--workers", type=int, default=1)
+    open_up.add_argument("--checkers", type=int, default=1)
+    open_up.add_argument("--epic", default="", help="open a separate group that takes only this epic's jobs")
+    add("down", down, "close the fleet's windows and stop its broker").add_argument(
+        "--epic", default="", help="close only this epic's windows")
     one = add("submit", submit, "queue a job")
     one.add_argument("title")
     one.add_argument("prompt", help="the job, or - to read it from standard input")
     one.add_argument("--repo", default="", help="a repo named in the realm config")
+    one.add_argument("--epic", default="", help="the epic this job belongs to")
     one.add_argument("--plan", action="store_true", help="let the dispatcher split it first")
     add("show", show, "print one job's result").add_argument("id", type=int)
     copy = add("get", get, "copy a finished job's files to a new folder")
@@ -168,9 +181,10 @@ def main(argv=None):
     add("broker", lambda r, a: broker.serve(r), "run the broker (started by up)")
     add("github-writer", only_one(github_writer.loop), "open approved pull requests (started by up)")
     add("slack", only_one(slack_dm.loop), "connect the Slack DM (started by up)")
-    work = add("worker", lambda r, a: runner.loop(r, a.name, a.role), "run one worker (started by up)")
+    work = add("worker", lambda r, a: runner.loop(r, a.name, a.role, a.epic), "run one worker (started by up)")
     work.add_argument("name")
     work.add_argument("role", choices=config.ROLES)
+    work.add_argument("--epic", default="")
     args = parser.parse_args(argv)
     try:
         args.run(config.load(args.realm), args)
