@@ -184,6 +184,26 @@ class SlackTest(RealmCase):
                      "``` not a fence"):
             self.assertIn(want, text)
 
+    def test_a_fence_word_and_an_empty_code_block_are_shown(self):
+        self.assertEqual(slack_dm.pieces("```\nx\n```"), [("pre", "x", False)])
+        cases = {
+            "```python\nx\n```": [("pre", "```python\nx", False)],
+            "a\n```\n```\nb": [("text", "a\n", False), ("pre", "```\n```", False), ("text", "b\n", False)],
+            "```sh\n```": [("pre", "```sh\n```", False)],
+            "```\n \n\n```": [("pre", "```\n```", False)],
+            "```secret": [("pre", "```secret", False)],
+            "```\n  ": [("pre", "```", False)],
+            "```secret\n  \n": [("pre", "```secret", False)],
+        }
+        for body, want in cases.items():
+            self.assertEqual(slack_dm.pieces(body), want, body)
+            message = slack_dm.question(row(body=body), "alpha")[0]
+            self.assertTrue(has_buttons(message))
+            limits(self, message)
+            text = " ".join(strings(message["blocks"]))
+            self.assertIn([p for p in want if p[0] == "pre"][0][1], text)
+            self.assertNotIn("(empty)", text)
+
     def test_a_failed_part_leaves_the_request_untold_and_it_is_sent_again(self):
         self.asked(tell=False, body=DOC[:20000])
         failing = [False, True]

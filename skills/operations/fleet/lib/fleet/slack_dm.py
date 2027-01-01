@@ -81,8 +81,17 @@ def chunks(text, room):
 
 
 def pieces(body):
-    """Light reading of a GitHub body: headings bold, code fences monospaced. Only the # and the fence are dropped."""
-    out, text, code = [], [], None
+    """Light reading of a GitHub body: headings bold, code fences monospaced. Only the # and a plain fence are dropped.
+    A fence with a word keeps its line, and an empty code block shows its fence lines, so nothing is hidden."""
+    out, text, code, opener = [], [], None, ""
+
+    def block(end=None):
+        body = "\n".join(code)
+        if FENCE.match(opener).group(1):
+            body = "\n".join([opener] + ([body] if body.strip() else [end] if end else []))
+        elif not body.strip():
+            body = "\n".join([opener] + ([end] if end else []))
+        out.append(("pre", body, False))
 
     def flush():
         if "".join(text).strip():
@@ -93,9 +102,9 @@ def pieces(body):
         fence = FENCE.match(line)
         if fence and (code is None or not fence.group(1)):
             flush()
-            if code and "".join(code).strip():
-                out.append(("pre", "\n".join(code), False))
-            code = [] if code is None else None
+            if code is not None:
+                block(line)
+            code, opener = ([], line) if code is None else (None, "")
         elif code is not None:
             code.append(line)
         elif HEADING.match(line):
@@ -104,8 +113,8 @@ def pieces(body):
         else:
             text.append(line + "\n")
     flush()
-    if code and "".join(code).strip():
-        out.append(("pre", "\n".join(code), False))
+    if code is not None:
+        block()
     return out
 
 
