@@ -7,8 +7,8 @@ import sys
 import time
 from pathlib import Path
 
-from . import (broker, config, gate, github_writer, handover, launcher, ledger, prune, runner, sandbox, secret,
-               slack_dm, top)
+from . import (broker, config, gate, github_writer, handover, inbox, launcher, ledger, prune, runner, sandbox,
+               secret, slack_dm, top)
 
 BIN = Path(__file__).resolve().parents[2] / "bin/fleet"
 
@@ -76,6 +76,8 @@ def up(realm, args):
         background(realm, "github-writer")
     if realm.slack_user and secret.have(realm, "slack-bot") and secret.have(realm, "slack-app"):
         background(realm, "slack")
+    if realm.inputs:
+        background(realm, "inbox")
     windows = launcher.Windows(realm)
     broker.check_epic(args.epic)
     if max(args.workers, args.checkers) > realm.max_workers or min(args.workers, args.checkers) < 1:
@@ -181,6 +183,10 @@ def main(argv=None):
     copy.add_argument("folder")
     add("cancel", lambda r, a: broker.call(r.socket, "cancel", job_id=a.id), "cancel a job").add_argument(
         "id", type=int)
+    yes = add("accept", lambda r, a: broker.call(r.socket, "accept", job_id=a.id, goal=a.goal),
+              "say what to do with an item from outside")
+    yes.add_argument("id", type=int)
+    yes.add_argument("goal", help="what the worker should do with it")
     add("retry", lambda r, a: broker.call(r.socket, "retry", job_id=a.id), "give a failed job more tries"
         ).add_argument("id", type=int)
     add("decide", decide, "see one write in full, then say yes or no").add_argument("id", type=int)
@@ -189,6 +195,7 @@ def main(argv=None):
     add("top", lambda r, a: top.run(r, launcher.Windows(r)), "watch the fleet")
     add("broker", lambda r, a: broker.serve(r), "run the broker (started by up)")
     add("github-writer", only_one(github_writer.loop), "open approved pull requests (started by up)")
+    add("inbox", only_one(inbox.loop), "bring in outside items (started by up)")
     add("slack", only_one(slack_dm.loop), "connect the Slack DM (started by up)")
     work = add("worker", lambda r, a: runner.loop(r, a.name, a.role, a.epic), "run one worker (started by up)")
     work.add_argument("name")

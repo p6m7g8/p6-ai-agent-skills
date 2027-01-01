@@ -11,7 +11,8 @@ SLUG = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
 CAN_ALLOW = {"github.draft_pr"}
 ROLES = ("dispatcher", "worker", "checker")
 KEYS = {"name", "color", "max_workers", "models", "job_budget_usd", "day_budget_usd", "repos", "domains",
-        "github", "allow", "slack_user"}
+        "github", "allow", "slack_user", "inputs", "gws_config"}
+INPUTS = ("gcal",)
 
 
 class ConfigError(ValueError):
@@ -31,6 +32,8 @@ class Realm:
     github: dict = field(default_factory=dict)
     allow: tuple = ()
     slack_user: str = ""
+    inputs: tuple = ()
+    gws_config: str = ""
 
     @property
     def state(self) -> Path:
@@ -87,8 +90,11 @@ def parse(raw: dict) -> Realm:
         raise ConfigError(f"only these writes can skip approval: {sorted(CAN_ALLOW)}")
     if user and not re.match(r"^[UW][A-Z0-9]{6,}$", user):
         raise ConfigError("slack_user must be a Slack member id")
+    inputs, gws = tuple(raw.get("inputs", ())), raw.get("gws_config", "")
+    if not set(inputs) <= set(INPUTS) or (inputs and not gws):
+        raise ConfigError(f"inputs may only be {INPUTS}, and need gws_config, this realm's own Google login folder")
     return Realm(name, color, dict(models), workers, float(budgets[0]), float(budgets[1]), repos, domains,
-                 dict(github), allow, user)
+                 dict(github), allow, user, inputs, str(Path(gws).expanduser()) if gws else "")
 
 
 def load(name: str) -> Realm:
@@ -101,4 +107,34 @@ def load(name: str) -> Realm:
         raise ConfigError(f"{path}: {exc}") from None
     if realm.name != name:
         raise ConfigError(f"{path} describes realm {realm.name!r}, not {name!r}")
+    for other in sorted(path.parent.glob("*.json")):
+        if other != path:
+            refuse_overlap(realm, other)
     return realm
+
+
+def within(path: str, folder: str) -> bool:
+    """Whether path is folder or inside it, however either is spelled. Mac disks ignore case, and links rename."""
+    here = Path(os.path.realpath(path))
+    there = os.path.realpath(folder)
+    for step in (here, *here.parents):
+        if str(step).casefold() == there.casefold():
+            return True
+        if os.path.exists(step) and os.path.exists(there) and os.path.samefile(step, there):
+            return True
+    return False
+
+
+def refuse_overlap(realm, other):
+    """Two realms may not share a folder, hold one inside the other, or share a GitHub project."""
+    try:
+        raw = json.loads(other.read_text())
+        theirs = [str(Path(p).expanduser()) for p in [*raw.get("repos", {}).values(), raw.get("gws_config")] if p]
+        projects = {slug.lower() for slug in raw.get("github", {}).values()}
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise ConfigError(f"cannot check {other} for overlap: {exc}") from None
+    ours = [p for p in [*realm.repos.values(), realm.gws_config] if p]
+    shared = [a for a in ours for b in theirs if within(a, b) or within(b, a)]
+    shared += [slug for slug in realm.github.values() if slug.lower() in projects]
+    if shared:
+        raise ConfigError(f"{realm.name} shares {sorted(shared)} with {other.stem}; realms must not overlap")

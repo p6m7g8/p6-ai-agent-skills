@@ -10,7 +10,7 @@ import socketserver
 import threading
 import time
 
-from . import ledger
+from . import intake, ledger
 from .gate import Gate, Refused, check_requests
 
 KINDS = {"plan": "dispatcher", "work": "worker", "check": "checker"}
@@ -18,6 +18,7 @@ LOST_AFTER = 120
 ENDED = ("done", "failed", "cancelled", "review")
 MAX_ATTEMPTS = 3
 MAX_PLAN = 12
+MAX_HELD = 20
 MAX_LINE = 1_000_000
 EPIC = re.compile(r"^[a-z][a-z0-9-]{1,19}$")
 
@@ -94,6 +95,34 @@ class Broker(Gate):
                 self.job(need)
             return self._add(kind, title, prompt, repo=repo, epic=epic, needs=json.dumps(list(needs)),
                              checked=int(bool(checked and kind == "work")))
+
+    def offer(self, source, item):
+        """Hold an item from outside until a person accepts it. Returns None if it is not new."""
+        job = intake.to_job(source, item)
+        with self.change():
+            if self.db.execute("SELECT 1 FROM seen WHERE key = ?", (job["key"],)).fetchone():
+                return None
+            if self.db.execute("SELECT COUNT(*) FROM jobs WHERE state = 'held'").fetchone()[0] >= MAX_HELD:
+                raise Refused(f"{MAX_HELD} items already wait; accept or cancel some to let more in")
+            self.db.execute("INSERT INTO seen VALUES (?, ?)", (job["key"], time.time()))
+            job_id = self._add("work", job["title"], job["prompt"], checked=1)
+            self._set(job_id, "held", "waiting for a person to accept it")
+            return job_id
+
+    def accept(self, job_id, goal):
+        """A person says what to do with a held item. Their words come first, outside the untrusted block."""
+        if not goal.strip():
+            raise Refused("say what to do with it")
+        with self.change():
+            job = self.job(job_id)
+            if job["state"] != "held":
+                raise Refused(f"job {job_id} is {job['state']}, not held")
+            self.db.execute("UPDATE jobs SET prompt = ? WHERE id = ?", (f"{goal.strip()}\n\n{job['prompt']}", job_id))
+            self._set(job_id, "queued", "accepted by a person")
+
+    def note(self, text):
+        with self.change():
+            self.log(None, text)
 
     def _pick(self, role, epic):
         rows = self.db.execute("SELECT * FROM jobs WHERE state = 'queued' AND epic = ? ORDER BY id", (epic,)).fetchall()
@@ -291,7 +320,8 @@ class Broker(Gate):
             self.db.execute("DELETE FROM workers WHERE name = ?", (name,))
 
 
-ADMIN_OPS = {"submit", "claim", "beat", "finish", "cancel", "retry", "hello", "goodbye", "job", "write", "decide",
+ADMIN_OPS = {"submit", "claim", "beat", "finish", "cancel", "retry", "offer",
+             "accept", "note", "hello", "goodbye", "job", "write", "decide",
              "claim_write", "finish_write", "untold", "told", "quit"}
 
 

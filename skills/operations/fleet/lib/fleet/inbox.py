@@ -1,0 +1,58 @@
+"""Brings in items from outside services. Each waits for a person's yes before any model sees it."""
+import json
+import os
+import subprocess
+import time
+from datetime import datetime, timedelta, timezone
+
+from . import broker
+
+EVERY = 300  # seconds; these services cannot tell a laptop that something changed
+LOOK_BACK = timedelta(days=7)  # so what found no room, or came while the Mac was off, still gets in
+
+
+def gws(realm, *args):
+    """Run one read with this realm's Google login and nothing else from the caller's environment."""
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "GOOGLE_WORKSPACE_CLI_CONFIG_DIR": realm.gws_config}
+    done = subprocess.run(["gws", *args], env=env, capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        raise OSError(f"gws failed: {done.stderr.strip()[-200:]}")
+    return json.loads(done.stdout)
+
+
+def gcal(realm, now, read=gws):
+    """Invitations other people made or changed lately."""
+    since = (now - LOOK_BACK).strftime("%Y-%m-%dT%H:%M:%SZ")
+    found = read(realm, "calendar", "events", "list", "--params", json.dumps(
+        {"calendarId": "primary", "updatedMin": since, "orderBy": "updated", "maxResults": 2500}))
+    for event in found.get("items", []):
+        if event.get("status") == "cancelled" or event.get("organizer", {}).get("self"):
+            continue
+        start, sender = event.get("start", {}), event.get("organizer", {}).get("email", "")
+        yield {"id": event["id"], "title": event.get("summary", ""), "sender": sender,
+               "body": f"Starts: {start.get('dateTime') or start.get('date', '')}\n{event.get('description', '')}"}
+
+
+READERS = {"gcal": gcal}
+
+
+def step(realm, ask, now=None, readers=READERS):
+    """Offer everything new. Returns how many items the broker had not seen before."""
+    now, new = now or datetime.now(timezone.utc), 0
+    for source in realm.inputs:
+        try:
+            for item in readers[source](realm, now):
+                new += ask("offer", source=source, item=item) is not None
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError, broker.Refused) as exc:
+            ask("note", text=f"{source}: {type(exc).__name__}: {exc}")
+    return new
+
+
+def loop(realm):
+    """Ends when the broker does."""
+    while True:
+        try:
+            step(realm, lambda op, **args: broker.call(realm.socket, op, **args))
+        except OSError:
+            return
+        time.sleep(EVERY)
