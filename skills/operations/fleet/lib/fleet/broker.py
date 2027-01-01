@@ -118,7 +118,8 @@ class Broker(Gate):
         with self.change():
             if self.db.execute("SELECT 1 FROM seen WHERE key = ?", (job["key"],)).fetchone():
                 return None
-            if self.db.execute("SELECT COUNT(*) FROM jobs WHERE state = 'held'").fetchone()[0] >= MAX_HELD:
+            waiting = self.db.execute("SELECT COUNT(*) FROM jobs WHERE state = 'held' AND kind = 'work'").fetchone()[0]
+            if waiting >= MAX_HELD:  # held questions and lookup answers come from our own plans, so they do not count
                 raise Refused(f"{MAX_HELD} items already wait; accept or cancel some to let more in")
             self.db.execute("INSERT INTO seen VALUES (?, ?)", (job["key"], time.time()))
             job_id = self._add("work", job["title"], job["prompt"], checked=1)
