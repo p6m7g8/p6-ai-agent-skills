@@ -124,6 +124,34 @@ class EscapeTest(RealmCase):
             os.kill(int((self.box / "work/pid").read_text()), 0)
         self.assertFalse((self.box / "work/late").exists())
 
+    def test_a_cancelled_job_leaves_nothing_behind(self):
+        stay = ("import os, signal, time\nif os.fork() == 0:\n    os.setsid()\n    signal.signal(15, signal.SIG_IGN)\n"
+                "    open('pid', 'w').write(str(os.getpid()))\ntime.sleep(50)")
+        (self.box / "work/stay.py").write_text(stay)
+        proc = sandbox.popen(self.realm, self.box, ["python3", "stay.py"], start_new_session=True)
+        pid = self.box / "work/pid"
+        until = time.monotonic() + 20
+        while not (pid.exists() and pid.read_text()) and time.monotonic() < until:
+            time.sleep(0.05)
+        os.killpg(proc.pid, signal.SIGTERM)
+        self.assertNotEqual(proc.wait(timeout=20), 0)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pid.read_text()), 0)
+
+    def test_cleanup_never_runs_where_it_could_reach_outside(self):
+        """Runs the real last act with no sandbox and a harmless stand in for kill, so nothing can be hurt."""
+        text = (sandbox.SRT / "sandbox.mjs").read_text()
+        begin, end = text.index("const LAST_ACT = ["), text.index('].join("\\n");')
+        lines = text[begin:end] + '].join("\\n"); console.log(LAST_ACT)'
+        script = subprocess.run(["node", "-e", lines], capture_output=True, text=True, check=True).stdout
+        log = self.tmp / "kills"
+        for can_signal, wanted in ((0, False), (1, True)):
+            log.write_text("")
+            fake = f'kill() {{ echo "$*" >> {log}; [ "$1" = -0 ] && return {can_signal}; return 0; }}\n'
+            subprocess.run(["/bin/bash", "-c", fake + script, "x", "/usr/bin/true"], check=False,
+                           stderr=subprocess.DEVNULL)
+            self.assertEqual("-9 -1" in log.read_text(), wanted)
+
     def test_no_shared_memory_or_system_log(self):
         name = f"/fleet{os.getpid()}"
         make = ("import ctypes; libc = ctypes.CDLL(None); "
