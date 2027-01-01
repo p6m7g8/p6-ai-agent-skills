@@ -120,7 +120,16 @@ Claude runs with permission prompts off, so the sandbox is the boundary. It wrap
 
 When a job ends, everything left in its sandbox is killed. A finished job's work is packed once, from inside its
 sandbox. The checker, later jobs, and `fleet get` read only that archive, and nothing outside a sandbox follows a
-worker's links.
+worker's links. It is written under a temporary name (`ID.N.part`) and renamed once whole, so a retry never reads half of
+one. A `work` attempt that stopped at the job budget is packed too, best effort, so its progress is kept.
+
+A retry of a `work` job starts from the newest earlier attempt that left an archive, restored with `.git` and never
+touched by git outside a sandbox (a resumed start writes nothing through its paths). An attempt with no archive, or a
+broken one, is passed over; with none usable the start is fresh. A GitHub repo's `base` file is copied from that box.
+The prompt then says the folder holds earlier work, which may be unfinished, so a small fix stays small. Each retry
+keeps the reasons of earlier attempts in the ledger's `reasons` column (each up to 4000 characters, no repeats, at most
+6; a runner failure never pushes out a checker's reason). The prompt lists them oldest first, and `fleet show` and
+`outcomes` add them to a failed job's report.
 
 `tests/test_escape.py` tries to get through each one. If a new runtime version changes its profile, the fleet refuses
 to start until the added denials are checked again.
@@ -210,11 +219,14 @@ only then marks them delivered, and exits. Main runs it in the background, so it
 | Alert | When |
 | :- | :- |
 | `done`, `failed`, `review` | A job nobody planned (a goal, `--direct`, `--research`) reaches that state. |
+| `jobbudget` | Any job, planned or not, stops at the job budget. |
 | `held` | A lookup answer, a web question, or an outside item is held for a person. |
 | `write` | A write asks for a yes, and later is `written`, `unsure`, or `expired`. |
 | `budget` | The day budget is spent while queued work could run but for it; once a day. The `serve` loop notices this |
 
 For the `done`, `failed`, `review` row: A retry that ends again alerts again. A cancel does not.
+For the `jobbudget` row: Only ids, the attempt, whether it is queued again or has ended, and the `fleet show` command
+go in. Main tells the user; only the user raises a budget.
 For the `held` row: Main tells the user to read it with `fleet show`, then runs `accept` or `cancel` as the user says;
 an outside item's `accept` carries the user's words.
 For the `write` row: The user's own yes or no does not. The user answers with `fleet decide`.
@@ -233,7 +245,8 @@ For the `write` row: The user's own yes or no does not. The user answers with `f
   a waiter; the waiter ends when the broker stops.
 - Upgrading a ledger creates the table empty and counts today's spent budget as already announced, so no old event is
   announced as news.
-- A planned job's own failure or progress is its dispatcher's to handle and is not alerted.
+- A planned job's own failure or progress is its dispatcher's to handle and is not alerted, except a stop at the job
+  budget, which the user should hear of.
 - A write denied because its stored payload changed after approval is not alerted; only `written`, `unsure`, `expired`.
 
 ## Guard

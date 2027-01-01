@@ -21,6 +21,7 @@ MAX_ATTEMPTS = 3
 MAX_PLAN = 12
 MAX_ROUNDS = 3  # plans for one goal; after the last one its dispatcher can only report
 MAX_HELD = 20
+MAX_REASONS = 6
 MAX_LINE = 1_000_000
 EPIC = re.compile(r"^[a-z][a-z0-9-]{1,19}$")
 
@@ -40,6 +41,21 @@ def last_json(text: str) -> dict:
     if not isinstance(found, dict):
         raise Refused("reply holds no JSON object")
     return found
+
+
+def reasons_of(row) -> list:
+    """Every kept reason for a retry, oldest first. A ledger from before the history has only `feedback`."""
+    row = dict(row)
+    found = json.loads(row.get("reasons", "[]"))
+    if row["feedback"] and not (found and found[-1]["text"] == row["feedback"]):
+        found.append({"attempt": max(row["attempt"] - 1, 1), "text": row["feedback"], "by": "runner"})
+    return found
+
+
+def earlier(row, shown="") -> str:
+    """The reasons before the latest, for a person or a dispatcher; text already in `shown` is not printed again."""
+    found = [one for one in reasons_of(row) if one["text"] not in shown and one["text"] != row["feedback"]]
+    return "".join(f"\n\nEarlier, attempt {one['attempt']}: {one['text']}" for one in found)
 
 
 def check_epic(name):
@@ -202,8 +218,10 @@ class Broker(Gate):
         found = []
         for row in rows:
             text = row["result"] if row["state"] in ("done", "failed", "review") else ""
-            if row["state"] == "failed" and not text.startswith(row["feedback"]):
-                text += f"\n\nWhat was wrong: {row['feedback']}"
+            if row["state"] == "failed":
+                if not text.startswith(row["feedback"]):
+                    text += f"\n\nWhat was wrong: {row['feedback']}"
+                text += earlier(row, text)
             asked = [f"{w['action']} {w['state']}" for w in writes if w["job"] == row["id"]]
             found.append({**{key: row[key] for key in ("id", "kind", "title", "state")}, "text": text, "writes": asked})
         return found
@@ -232,7 +250,7 @@ class Broker(Gate):
             self._held(job_id, lease)
             self.db.execute("UPDATE jobs SET beat = ? WHERE id = ?", (time.time(), job_id))
 
-    def finish(self, job_id, lease, ok, result="", cost=0.0, session="", writes=()):
+    def finish(self, job_id, lease, ok, result="", cost=0.0, session="", writes=(), budget=False):
         with self.change():
             job, now = self._held(job_id, lease), time.time()
             if ok and writes:
@@ -247,7 +265,13 @@ class Broker(Gate):
                             (result, float(cost), session, json.dumps(list(writes)), job_id))
             self.db.execute("INSERT INTO spend VALUES (?, ?, ?)", (now, job_id, float(cost)))
             if not ok:
-                self._retry(job, result)
+                self._retry(job, result, runner=True)
+                if budget:  # fixed words only: a title, result or reason could come from a worker
+                    state = self.job(job_id)["state"]
+                    then = "is queued again" if state == "queued" else f"has ended ({state})"
+                    self._alert("jobbudget", job_id, f"job #{job_id} stopped at its job budget on attempt "
+                                f"{job['attempt']} and {then}: tell the user, and run fleet show {self.realm.name} "
+                                f"{job_id} for details")
             elif job["kind"] == "work" and job["checked"]:
                 self._set(job_id, "checking", "waiting for a checker")
                 self._add("check", f"check #{job_id}: {job['title']}", job["prompt"], parent=job_id,
@@ -313,9 +337,10 @@ class Broker(Gate):
             self._alert("budget", None, f"day budget spent with work waiting: tell the user; it resumes tomorrow, or "
                         f"when the user raises day_budget_usd for {self.realm.name}")
 
-    def _retry(self, job, why):
+    def _retry(self, job, why, runner=False):
         """Run again, unless it may have written something or has used its attempts."""
-        self.db.execute("UPDATE jobs SET feedback = ? WHERE id = ?", (why[:4000], job["id"]))
+        self.db.execute("UPDATE jobs SET feedback = ?, reasons = ? WHERE id = ?",
+                        (why[:4000], json.dumps(self._keep(job, why[:4000], runner)), job["id"]))
         if job["wrote"]:
             self._set(job["id"], "review", "stopped after asking for a write; a person must look")
         elif (job["attempt"] - job["base"]) % MAX_ATTEMPTS == 0:
@@ -324,6 +349,14 @@ class Broker(Gate):
                 self._set(job["parent"], "review", "the check never finished; a person must look")
         else:
             self._set(job["id"], "queued", f"queued again: {why}")
+
+    def _keep(self, job, why, runner) -> list:
+        """The history of reasons, bounded. A runner failure never pushes out a checker's reason."""
+        found = [one for one in reasons_of(self.job(job["id"])) if one["text"] != why]
+        found.append({"attempt": job["attempt"], "text": why, "by": "runner" if runner else "checker"})
+        while len(found) > MAX_REASONS:
+            found.pop(next((i for i, one in enumerate(found[:-1]) if one["by"] == "runner"), 0))
+        return found
 
     def _verdict(self, job, result):
         try:
@@ -388,7 +421,7 @@ class Broker(Gate):
             # By a later round the dispatcher has read private results and strangers' words, so even `free` asks.
             if kind == "research" and (self.realm.research == "ask" or job["round"]):
                 self._set(ids[-1], "held", "a model wrote this web question; a person must accept it")
-        self.db.execute("UPDATE jobs SET round = round + 1, base = attempt, result = '', feedback = '' WHERE id = ?",
+        self.db.execute("UPDATE jobs SET round = round + 1, base = attempt, result = '', feedback = '', reasons = '[]' WHERE id = ?",
                         (job["id"],))
         self._set(job["id"], "queued", f"planned {len(ids)} jobs; comes back when they end")
 

@@ -285,6 +285,94 @@ class SafetyTest(AlertCase):
         self.assertNotIn("\u202e", text)
         self.assertLess(len(text), 200)
 
+class JobBudgetTest(AlertCase):
+    def stop(self, result="STRANGER words"):
+        job = self.b.claim("t", "worker")
+        self.b.finish(job["id"], job["lease"], False, result, 2.0, budget=True)
+        return job
+
+    def test_the_alert_names_only_ids_and_fixed_words(self):
+        self.b.submit(f"title {HOSTILE}", "p", kind="work")
+        self.stop(HOSTILE)
+        (alert,) = self.b.alerts()
+        self.assertEqual(alert["kind"], "jobbudget")
+        self.assertEqual(alert["text"], "job #1 stopped at its job budget on attempt 1 and is queued again: tell the"
+                         " user, and run fleet show alpha 1 for details")
+        self.assertNotIn("raise", alert["text"])
+
+    def test_it_is_raised_for_a_planned_job_and_says_when_it_has_ended(self):
+        self.b.submit("goal", "p", kind="plan")
+        self.turn("dispatcher", json.dumps({"jobs": [{"title": "SECRET title", "prompt": "p"}]}))
+        self.news()
+        for _ in range(3):
+            self.stop()
+        texts = [a["text"] for a in self.b.alerts()]
+        self.assertEqual(len(texts), 3)
+        self.assertIn("job #2 stopped at its job budget on attempt 3 and has ended (failed)", texts[-1])
+        self.assertNotIn("SECRET", "".join(texts))
+
+    def test_wait_prints_it(self):
+        self.b.submit("t", "p", kind="work")
+        self.stop()
+        with mock.patch.object(cli.config, "load", lambda name: self.realm), \
+                mock.patch.object(cli.broker, "call", lambda path, op, **a: getattr(self.b, op)(**a)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["wait", "alpha"])
+        self.assertIn("job #1 stopped at its job budget", out.getvalue())
+
+    def test_a_failed_job_keeps_the_checkers_reason_through_runner_failures(self):
+        self.b.submit("goal", "p", kind="plan")
+        self.turn("dispatcher", json.dumps({"jobs": [{"title": "one", "prompt": "p"}]}))
+        self.turn("worker", "did it")
+        self.turn("checker", json.dumps({"verdict": "fail", "reason": "typo on line 3"}))
+        self.stop("budget one")
+        self.stop("budget two")
+        self.assertEqual(self.b.job(2)["state"], "failed")
+        text = self.b.outcomes(1)[0]["text"]
+        self.assertIn("typo on line 3", text)
+        self.assertEqual(text.count("budget two"), 1)
+        self.assertIn("budget one", text)
+
+    def test_the_history_is_bounded_and_repeats_are_dropped(self):
+        self.b.submit("t", "p", kind="work")
+        job = self.b.claim("t", "worker")
+        with self.b.change():
+            self.b._retry({**job, "attempt": 1}, "checker said: keep me")
+            for n in range(2, 12):
+                self.b._retry({**job, "attempt": n}, f"runner {n % 3}" if n > 8 else f"runner {n}", runner=True)
+                self.b._retry({**job, "attempt": n}, f"runner {n % 3}", runner=True)
+        kept = json.loads(self.b.job(1)["reasons"])
+        self.assertLessEqual(len(kept), broker.MAX_REASONS)
+        self.assertEqual(kept[0]["text"], "checker said: keep me")
+        texts = [one["text"] for one in kept]
+        self.assertEqual(len(texts), len(set(texts)))
+        self.b._retry(job, "x" * 9000)
+        self.assertEqual(len(json.loads(self.b.job(1)["reasons"])[-1]["text"]), 4000)
+
+    def test_an_old_job_with_only_feedback_still_lists_it(self):
+        row = {"reasons": "[]", "feedback": "old words", "attempt": 2}
+        self.assertEqual(broker.reasons_of(row), [{"attempt": 1, "text": "old words", "by": "runner"}])
+
+    def test_a_new_round_clears_the_history(self):
+        self.b.submit("goal", "p", kind="plan")
+        self.turn("dispatcher", "not json", ok=True)
+        self.assertNotEqual(self.b.job(1)["reasons"], "[]")
+        self.turn("dispatcher", json.dumps({"jobs": [{"title": "one", "prompt": "p"}]}))
+        self.assertEqual(self.b.job(1)["reasons"], "[]")
+
+
+class ColumnTest(AlertCase):
+    def test_a_ledger_from_before_the_history_gains_the_column(self):
+        self.b.db.close()
+        db = sqlite3.connect(self.realm.db, isolation_level=None)
+        db.execute("ALTER TABLE jobs DROP COLUMN reasons")
+        db.execute("PRAGMA user_version = 5")
+        db.close()
+        self.b = broker.Broker(self.realm)
+        self.addCleanup(self.b.db.close)
+        self.b.submit("t", "p", kind="work")
+        self.assertEqual(self.b.job(1)["reasons"], "[]")
+
 
 class UpgradeTest(AlertCase):
     def test_an_old_ledger_upgrades_without_announcing_the_past(self):
@@ -308,7 +396,7 @@ class UpgradeTest(AlertCase):
         self.assertEqual(len(self.b.alerts()), 1)
 
     def test_an_empty_first_ledger_is_at_the_new_version(self):
-        self.assertEqual(ledger.VERSION, 5)
+        self.assertEqual(ledger.VERSION, 6)
         self.assertEqual(self.b.alerts(), [])
 
 

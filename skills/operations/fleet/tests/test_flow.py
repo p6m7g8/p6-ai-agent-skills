@@ -8,7 +8,7 @@ from unittest import mock
 
 from .helpers import RAW, RealmCase
 
-from fleet import broker, config, handover, launcher, runner
+from fleet import broker, change, config, handover, launcher, runner
 
 
 def pack(realm, box):
@@ -192,6 +192,155 @@ class WindowsTest(RealmCase):
             with self.assertRaises(ValueError):
                 self.w.open("worker1", bad)
         self.assertEqual(self.calls, [])
+
+class ResumeTest(FlowTest):
+    """A retry starts from the last saved attempt."""
+
+    def go(self, role, reply, ok=True, save=pack, run=None):
+        def fake(realm, job, box, ask, token):
+            files = {p.name for p in (box / "work").iterdir()}
+            self.seen.append((runner.prompt_for(realm, job, ask), files))
+            (box / "work" / f"try{job['attempt']}").write_text("x")
+            return ok, reply, 0.5, "sess"
+        return runner.step(self.realm, f"{role}1", role, self.ask, "", wait=0, run=run or fake, save=save)
+
+    def failed_check(self):
+        self.b.submit("t", "p", repo="demo")
+        self.go("worker", "x")
+        self.go("checker", '{"verdict": "fail", "reason": "typo"}')
+
+    def broke(self, *attempts):
+        for n in attempts:
+            handover.archive_of(self.realm.state / "jobs" / f"1.{n}").write_bytes(b"not a tar")
+
+    def stop(self, save=pack):
+        stop = runner.BudgetStop("stopped at the $2.00 job budget before it finished (spent $2.03)")
+
+        def fake(realm, job, box, ask, token):
+            (box / "work" / f"try{job['attempt']}").write_text("x")
+            return False, stop, 2.03, ""
+        self.go("worker", "", save=save, run=fake)
+
+    def test_the_second_attempt_sees_the_first_and_is_told_so(self):
+        self.failed_check()
+        self.go("worker", "y")
+        first, second = self.seen[0], self.seen[-1]
+        self.assertNotIn("already holds", first[0])
+        self.assertTrue({"a.txt", "try1", ".git"} <= second[1])
+        self.assertIn("checker said: typo", second[0])
+        self.assertIn("already holds the work of attempt 1", second[0])
+        self.assertIn("../requests is empty", second[0])
+
+    def test_after_a_budget_stop_the_checkers_reason_and_the_saved_work_remain(self):
+        self.failed_check()
+        self.stop()
+        self.go("worker", "z")
+        prompt, files = self.seen[-1]
+        self.assertTrue({"try1", "try2"} <= files)
+        self.assertLess(prompt.index("checker said: typo"), prompt.index("stopped at the $2.00"))
+        self.assertIn("attempt 2", prompt)
+
+    def test_when_saving_the_stopped_attempt_fails_attempt_one_is_used(self):
+        self.failed_check()
+        self.stop(save=mock.Mock(side_effect=OSError("disk")))
+        self.assertIn("job budget", self.b.job(1)["feedback"])
+        self.go("worker", "z")
+        prompt, files = self.seen[-1]
+        self.assertIn("try1", files)
+        self.assertNotIn("try2", files)
+        self.assertIn("already holds the work of attempt 1", prompt)
+        self.assertIn("checker said: typo", prompt)
+
+    def test_a_broken_archive_falls_back_to_an_older_one_and_then_to_a_fresh_start(self):
+        self.failed_check()
+        self.go("worker", "y")
+        self.go("checker", '{"verdict": "fail", "reason": "again"}')
+        self.broke(2)
+        self.go("worker", "z")
+        self.assertIn("already holds the work of attempt 1", self.seen[-1][0])
+        self.assertIn("try1", self.seen[-1][1])
+        self.assertNotIn("try2", self.seen[-1][1])
+
+    def test_with_every_archive_broken_it_starts_fresh(self):
+        self.failed_check()
+        self.go("worker", "y")
+        self.go("checker", '{"verdict": "fail", "reason": "again"}')
+        self.broke(1, 2)
+        self.go("worker", "z")
+        prompt, files = self.seen[-1]
+        self.assertEqual(files, {"a.txt", ".git"})
+        self.assertNotIn("already holds", prompt)
+
+    def test_a_restored_exclude_file_that_is_a_link_is_not_written_through(self):
+        victim = self.tmp / "victim"
+        self.b.submit("t", "p", repo="demo")
+
+        def plant(realm, job, box, ask, token):
+            exclude = box / "work/.git/info/exclude"
+            exclude.unlink()
+            exclude.symlink_to(victim)
+            return True, "x", 0.1, ""
+        self.go("worker", "x", run=plant)
+        self.go("checker", '{"verdict": "fail", "reason": "typo"}')
+        self.go("worker", "y")
+        self.assertFalse(victim.exists())
+        self.assertIn("already holds", self.seen[-1][0])
+
+    def test_the_github_base_file_comes_along_and_is_needed(self):
+        old, new = self.realm.state / "jobs/4.1", self.realm.state / "jobs/4.2"
+        for box in (old, new):
+            for part in ("work", "requests"):
+                (box / part).mkdir(parents=True)
+        (old / "work/f").write_text("1")
+        pack(self.realm, old)
+        realm = mock.Mock(state=self.realm.state, github={"demo": {}})
+        job = {"id": 4, "attempt": 2, "repo": "demo"}
+        self.assertEqual(runner.resume(realm, job, new, new / "work"), 0)  # no base file: not usable
+        self.assertTrue((new / "work").is_dir())
+        change.beside(old, "base").write_text("abc")
+        (new / "work").rmdir()
+        (new / "work").mkdir()
+        self.assertEqual(runner.resume(realm, job, new, new / "work"), 1)
+        self.assertEqual(change.beside(new, "base").read_text(), "abc")
+        self.assertEqual((new / "work/f").read_text(), "1")
+
+    def test_an_archive_left_by_an_earlier_use_of_the_id_is_removed(self):
+        box = self.realm.state / "jobs/1.1"
+        box.mkdir(parents=True)
+        handover.archive_of(box).write_bytes(b"old")
+        self.b.submit("t", "p")
+        self.go("worker", "x")
+        self.assertNotEqual(handover.archive_of(box).read_bytes(), b"old")
+
+
+class BudgetReasonTest(FlowTest):
+    def run_with(self, event, code=1):
+        self.b.submit("t", "p")
+        job = self.b.claim("w", "worker")
+        box = self.realm.state / "box"
+        box.mkdir(parents=True)
+        line = json.dumps(event).replace("'", "")
+
+        def fake(realm, box, argv, token, web, **how):
+            return subprocess.Popen(["sh", "-c", f"cat >/dev/null; echo '{line}'; exit {code}"], **how)
+
+        with mock.patch.object(runner.sandbox, "popen", fake), \
+                mock.patch.object(runner.sandbox.shutil, "which", lambda name: "/bin/echo"):
+            return runner.run_claude(self.realm, job, box, self.ask, "")
+
+    def test_a_budget_stop_is_named_and_flagged(self):
+        ok, why, cost, _ = self.run_with({"type": "result", "subtype": "error_max_budget_usd", "is_error": True,
+                                          "errors": [], "total_cost_usd": 2.03, "session_id": "s"})
+        self.assertEqual((ok, cost), (False, 2.03))
+        self.assertEqual(why, "stopped at the $2.00 job budget before it finished (spent $2.03)")
+        self.assertIsInstance(why, runner.BudgetStop)
+
+    def test_other_endings_without_text_say_what_they_were(self):
+        ok, why, _, _ = self.run_with({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                                       "errors": ["no tool"], "total_cost_usd": 0.1})
+        self.assertFalse(ok)
+        self.assertIn("error_during_execution; no tool", why)
+        self.assertNotIsInstance(why, runner.BudgetStop)
 
 
 if __name__ == "__main__":

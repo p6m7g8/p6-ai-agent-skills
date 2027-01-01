@@ -159,8 +159,10 @@ def show(realm, args):
         for one in broker.call(realm.socket, "outcomes", job_id=args.id):
             print(runner.clean(f"  #{one['id']} {one['kind']} {one['state']}: {one['title']}"))
     print(runner.clean(text))
-    if job["state"] == "failed" and not text.startswith(job["feedback"]):
-        print(runner.clean(f"\nWhat was wrong: {job['feedback']}"))
+    if job["state"] == "failed":
+        if not text.startswith(job["feedback"]):
+            print(runner.clean(f"\nWhat was wrong: {job['feedback']}"))
+        print(runner.clean(broker.earlier(job, text + job["feedback"])))
 
 
 def get(realm, args):
