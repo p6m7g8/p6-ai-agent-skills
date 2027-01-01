@@ -123,7 +123,7 @@ class FlowTest(RealmCase):
         box = self.realm.state / "box"
         box.parent.mkdir(parents=True, exist_ok=True)
 
-        def fake(realm, box, argv, token, **how):
+        def fake(realm, box, argv, token, web, **how):
             return subprocess.Popen(["cat"], **how)
 
         with mock.patch.object(runner.sandbox, "popen", fake), \

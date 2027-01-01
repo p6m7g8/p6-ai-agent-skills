@@ -1,4 +1,5 @@
 import json
+from unittest import mock
 
 from .helpers import RAW, RealmCase
 
@@ -52,16 +53,24 @@ class ResearchTest(RealmCase):
                                        {"kind": "research", "title": "q", "prompt": "p", "needs": [0]}]}))
         self.assertIn("no earlier work", self.b.job(2)["feedback"])
 
-    def test_only_research_may_search(self):
-        def denied(web):
-            argv = sandbox.claude_argv("m", 1, "s", web)
-            return argv[argv.index("--disallowedTools") + 1].split(",")
-        with_exe = sandbox.shutil.which
-        sandbox.shutil.which = lambda name: "/bin/echo"
-        self.addCleanup(setattr, sandbox.shutil, "which", with_exe)
-        self.assertIn("WebSearch", denied(False))
-        self.assertNotIn("WebSearch", denied(True))
-        self.assertIn("WebFetch", denied(True))
+    def test_research_gets_search_and_nothing_else(self):
+        with mock.patch.object(sandbox.shutil, "which", lambda name: "/bin/echo"):
+            worker, researcher = (sandbox.claude_argv("m", 1, "s", web) for web in (False, True))
+        self.assertIn("WebSearch", worker[worker.index("--disallowedTools") + 1])
+        self.assertEqual(researcher[researcher.index("--tools") + 1], "WebSearch")
+        realm = config.parse({**RAW, "domains": ["pypi.org"]})
+        worker, researcher = (sandbox.profile(realm, self.tmp, web)["network"]["allowedDomains"]
+                              for web in (False, True))
+        self.assertIn("pypi.org", worker)
+        self.assertEqual(researcher, list(sandbox.CLAUDE_HOSTS))
+
+    def test_a_held_question_stays_held_once_research_is_off(self):
+        self.start("ask")
+        self.plan()
+        self.b.realm = config.parse({**RAW, "name": "alpha", "research": "off"})
+        with self.assertRaises(broker.Refused):
+            self.b.accept(2, "")
+        self.assertEqual(self.b.job(2)["state"], "held")
 
     def test_answer_reaches_the_next_job_as_data(self):
         self.start("free")

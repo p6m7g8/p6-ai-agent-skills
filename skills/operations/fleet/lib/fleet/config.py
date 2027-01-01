@@ -11,8 +11,9 @@ SLUG = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
 CAN_ALLOW = {"github.draft_pr"}
 ROLES = ("dispatcher", "worker", "checker")
 KEYS = {"name", "color", "max_workers", "models", "job_budget_usd", "day_budget_usd", "repos", "domains",
-        "github", "allow", "slack_user", "inputs", "gws_config", "research"}
+        "github", "allow", "slack_user", "inputs", "gws_config", "research", "lookups"}
 INPUTS = ("gcal",)
+LOOKUPS = ("gcal",)
 RESEARCH = ("off", "ask", "free")
 
 
@@ -36,6 +37,7 @@ class Realm:
     inputs: tuple = ()
     gws_config: str = ""
     research: str = "off"
+    lookups: tuple = ()
 
     @property
     def state(self) -> Path:
@@ -98,9 +100,12 @@ def parse(raw: dict) -> Realm:
     research = raw.get("research", "off")
     if research not in RESEARCH:
         raise ConfigError(f"research must be one of {RESEARCH}")
+    lookups = tuple(raw.get("lookups", ()))
+    if not set(lookups) <= set(LOOKUPS) or (lookups and not gws):
+        raise ConfigError(f"lookups may only be {LOOKUPS}, and need gws_config, this realm's own Google login folder")
     return Realm(name, color, dict(models), workers, float(budgets[0]), float(budgets[1]), repos, domains,
                  dict(github), allow, user, inputs, str(Path(gws).expanduser()) if gws else "",
-                 research)
+                 research, lookups)
 
 
 def load(name: str) -> Realm:
