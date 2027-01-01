@@ -52,9 +52,9 @@ def snapshot(realm, now=None, is_alive=alive) -> dict:
     for worker in workers:
         up = is_alive(worker["pid"])
         worker["state"] = "gone" if not up else f"#{busy[worker['name']]}" if worker["name"] in busy else "idle"
-    roles = {w["role"] for w in workers if w["state"] != "gone"}
+    roles = {(w["epic"], w["role"]) for w in workers if w["state"] != "gone"}
     for job in jobs:
-        if job["state"] == "queued" and not job["why"] and KINDS[job["kind"]] not in roles:
+        if job["state"] == "queued" and not job["why"] and (job["epic"], KINDS[job["kind"]]) not in roles:
             job["why"] = f"no {KINDS[job['kind']]} running"
     return {"now": now, "jobs": jobs, "events": events, "workers": workers, "spent": spent, "done": done,
             "writes": writes}
@@ -92,10 +92,11 @@ def render(realm, snap, width, by="need", everything=False):
         since = job["started"] if job["state"] in ("running", "stalled") else job["finished"] or job["created"]
         style = {"review": "bad", "stalled": "bad", "failed": "bad", "running": "good"}.get(job["state"], "")
         why = f"[{job['why']}] " if job.get("why") else ""
+        epic = f"{job['epic']}: " if job["epic"] else ""
         style = "bad" if why.startswith(("[blocked", "[day", "[no")) else style
         lines.append((style, f" {job['id']:>4} {KINDS[job['kind']]:<10} {job['state']:<9} "
                              f"{span(snap['now'] - since):>7} {job['attempt']:>3} {job['cost']:>6.2f}  "
-                             f"{job['worker']:<12} {why}{job['title']}"))
+                             f"{job['worker']:<12} {why}{epic}{job['title']}"))
     lines.append(("title", " RECENT"))
     for event in snap["events"]:
         when = time.strftime("%-I:%M:%S %p", time.localtime(event["ts"]))

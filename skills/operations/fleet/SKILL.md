@@ -23,6 +23,7 @@ Run `bin/fleet` from this folder.
 | :- | :- |
 | Set up a realm | `fleet init REALM`, then the user runs `fleet login REALM` |
 | Open the windows | `fleet up REALM --workers 2` |
+| Open a group for one epic | `fleet up REALM --epic NAME --workers 2 --checkers 2` |
 | Give it one job | `fleet submit REALM "title" "full instructions" --repo NAME` |
 | Give it a goal to split | the same, with `--plan` |
 | See what is happening | `fleet status REALM` |
