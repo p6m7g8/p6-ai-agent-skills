@@ -227,6 +227,7 @@ def flat(text, depth=0):
 
 
 def unwrap(words, depth):
+    fed = set()  # set once xargs is seen: the words it may replace with its input
     while words:
         head = words[0]
         if ASSIGN.match(head) or base(head) in KEYWORDS:
@@ -241,8 +242,18 @@ def unwrap(words, depth):
                                   or (base(head) == "env" and ASSIGN.match(rest[at]))):
             if base(head) == "env" and rest[at] == "-S" and at + 1 < len(rest):
                 yield from flat(rest[at + 1], depth + 1)
+            if base(head) == "xargs":
+                if rest[at][:2] in ("-I", "-J", "-R") and len(rest[at]) > 2:
+                    fed.add(rest[at][2:])
+                elif rest[at] in ("-I", "-J", "-R") and at + 1 < len(rest):
+                    fed.add(rest[at + 1])
             at += 2 if rest[at] in wrap and at + 1 < len(rest) else 1
+        if base(head) == "xargs":
+            fed.add("{}")
         words = rest[at:]
+    if fed and words:  # `xargs fleet` takes its subcommand from the input: look at that command too
+        words = [DYN if w in fed else w for w in words]
+        yield words + [DYN]
     if not words:
         return
     for at, word in enumerate(words):  # find -exec fleet login ...
@@ -259,9 +270,15 @@ def unwrap(words, depth):
 def shell_script(name, args):
     if name == "eval":
         return " ".join(args)
-    at = 0
-    while at < len(args) and args[at].startswith("-") and args[at] != "--":
-        if not args[at].startswith("--") and "c" in args[at]:
-            return args[at + 1] if at + 1 < len(args) else None
+    at, has_c = 0, False
+    while at < len(args) and args[at][:1] in "-+" and len(args[at]) > 1:
+        word = args[at]
         at += 1
-    return None
+        if word == "--":
+            break
+        if word.startswith("--"):
+            at += word in ("--rcfile", "--init-file")
+        else:  # a cluster such as -ec: each o or O in it takes the next word as its option name
+            has_c = has_c or (word[0] == "-" and "c" in word)
+            at += word.count("o") + word.count("O")
+    return args[at] if has_c and at < len(args) else None

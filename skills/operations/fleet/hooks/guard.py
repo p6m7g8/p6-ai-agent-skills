@@ -69,10 +69,17 @@ def fleet_args(words):
     if shell.base(words[0]) == "fleet":
         return words[1:]
     if PYTHON.match(shell.base(words[0])):
+        skip = False
         for at, word in enumerate(words[1:], 1):
-            if word in ("-c", "-m"):
+            if skip:  # the value of -W or -X
+                skip = False
+            elif word in ("-c", "-m"):
                 return None
-            if not word.startswith("-"):
+            elif word.startswith("--"):
+                skip = word == "--check-hash-based-pycs"
+            elif word.startswith("-"):
+                skip = word[-1] in "WX"
+            else:
                 return words[at + 1:] if shell.base(word) == "fleet" else None
     return None
 

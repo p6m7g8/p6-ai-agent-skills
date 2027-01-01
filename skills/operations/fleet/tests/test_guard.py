@@ -30,6 +30,12 @@ DENIED = [
     "time fleet login p6", "FOO=1 BAR=2 bin/fleet decide p6 1", "fleet login p6 >/dev/null 2>&1",
     "fleet login p6 <<EOF\nyes\nEOF", "echo ok # fine\nfleet login p6", "echo 'it''s'; fleet top p6",
     "fleet 'lo'gin p6", "fleet \"dec\"ide p6 1",
+    "bash -o posix -c 'fleet login p6'", "bash -eo pipefail -c 'fleet login p6'", "bash -co posix 'fleet login p6'",
+    "bash -c -x 'fleet login p6'", "bash +o history -c 'fleet decide p6 1'", "sh -O extglob -c 'fleet retry p6 1'",
+    "python3 -X dev bin/fleet login p6", "python3 -W ignore bin/fleet decide p6 3",
+    "python3 -BW error bin/fleet top p6",
+    "echo login | xargs fleet", "echo login | xargs -n 1 fleet", "echo login | xargs -I{} fleet {} p6",
+    "echo login | xargs -I X bin/fleet X p6",
     "echo \"it's\"; fleet login p6", "cat <<EOF\n$(fleet login p6)\nEOF",
     "fleet submit p6 'unclosed; fleet login p6",  # cannot be read, and plainly calls fleet
 ]
@@ -61,6 +67,8 @@ UNTOUCHED = [
     "fleet submit p6 t p --plan", "fleet submit p6 t p --research", "fleet submit p6 t p --repo app --epic search",
     "fleet submit p6 t p -- --direct", "ls | grep fleet", "python3 script.py fleet login", "command -v fleet",
     "fleet --help", "fleet", "", "   ", "# fleet login p6", "echo done # fleet login p6",
+    "bash -o posix -c 'echo hi'", "python3 -X dev script.py fleet login", "echo a | xargs echo",
+    "xargs fleet status p6",
     "fleet submit p6 t p 2>&1 | tail -3", "for f in a b; do echo $f; done", "echo $((1+2))", "echo \"it's\" 'a\"b'",
 ]
 
