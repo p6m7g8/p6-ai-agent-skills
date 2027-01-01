@@ -36,23 +36,37 @@ def gcal(realm, now, read=gws):
 READERS = {"gcal": gcal}
 
 
-def step(realm, ask, now=None, readers=READERS):
-    """Offer everything new. Returns how many items the broker had not seen before."""
-    now, new = now or datetime.now(timezone.utc), 0
+def step(realm, ask, now=None, readers=READERS, said=()):
+    """Offer everything new. One refused item does not hold up the rest. Returns how many were new, and the notes made.
+
+    `said` holds the notes of the last pass, so a trouble that lasts is noted once.
+    """
+    now, new, notes = now or datetime.now(timezone.utc), 0, set()
+
+    def note(source, exc):
+        text = f"{source}: {type(exc).__name__}: {exc}"
+        if text not in notes and text not in said:
+            ask("note", text=text)
+        notes.add(text)
+
     for source in realm.inputs:
         try:
             for item in readers[source](realm, now):
-                new += ask("offer", source=source, item=item) is not None
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError, broker.Refused) as exc:
-            ask("note", text=f"{source}: {type(exc).__name__}: {exc}")
-    return new
+                try:
+                    new += ask("offer", source=source, item=item) is not None
+                except (ValueError, broker.Refused) as exc:
+                    note(source, exc)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            note(source, exc)
+    return new, notes
 
 
 def loop(realm):
     """Ends when the broker does."""
+    said = ()
     while True:
         try:
-            step(realm, lambda op, **args: broker.call(realm.socket, op, **args))
+            _, said = step(realm, lambda op, **args: broker.call(realm.socket, op, **args), said=said)
         except OSError:
             return
         time.sleep(EVERY)

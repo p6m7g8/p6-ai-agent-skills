@@ -84,11 +84,13 @@ def popen(realm, box: Path, argv: list, token: str = "", **more) -> subprocess.P
     return subprocess.Popen(command(realm, box, argv), cwd=box / "work", env=environment(box, token), **more)
 
 
-def claude_argv(model: str, budget: float, system: str) -> list:
+def claude_argv(model: str, budget: float, system: str, web=False) -> list:
+    """Web search runs on Claude's side, so it needs no new host. What is searched for does leave, though."""
     exe = shutil.which("claude")
     if not exe:
         raise SandboxError("claude is not installed")
     return [os.path.realpath(exe), "--print", "--model", model, "--permission-mode", "bypassPermissions",
             "--output-format", "stream-json", "--verbose", "--max-budget-usd", str(budget),
-            "--setting-sources", "", "--strict-mcp-config", "--disallowedTools", DENIED_TOOLS,
+            "--setting-sources", "", "--strict-mcp-config", "--disallowedTools",
+            DENIED_TOOLS.replace("WebSearch,", "") if web else DENIED_TOOLS,
             "--append-system-prompt", system]
