@@ -191,6 +191,17 @@ command it finds:
   wrapped (`bash -c`) or chained with a command that is not denied. The hook never prints `allow`.
 - If `shell.py` cannot be loaded, anything that mentions `fleet`, `admin.sock`, or `ledger.db` is denied.
 
+Why `accept` is left to the user's word: the user asked for fewer steps from themselves. For a held item they read one
+thing with `fleet show` and give one yes or no, and main runs `accept` or `cancel`. The code cannot prove the user said
+yes; that is an instruction to main in `SKILL.md`. Opening a pull request is not covered: a write still needs the user's
+own `fleet decide` or Slack answer on the exact payload, and `decide` stays denied to main. What still protects a held
+item:
+
+- It stays `held` until `accept` is run, and no model in the fleet sees it before that.
+- The user's words on an outside item go first, outside the untrusted block, and `accept` does not let an item
+  write anything by itself.
+- The sandbox and the gate hold, whatever main does. The guard is not a wall.
+
 Limits:
 
 - It catches mistakes and is not a security wall. A shell script, an alias, a variable that holds `fleet`, or a program
