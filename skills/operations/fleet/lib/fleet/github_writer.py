@@ -1,5 +1,5 @@
-"""Opens approved draft pull requests. It can do nothing else: no merge, no delete, no push, no change to an existing
-branch. GitHub itself makes the commit (and signs it) on a new branch."""
+"""Opens approved pull requests, ready for review. It can do nothing else: no merge, no delete, no push, no change to an
+existing branch. GitHub itself makes the commit (and signs it) on a new branch."""
 import base64
 import json
 import os
@@ -104,7 +104,7 @@ def draft_pr(realm, row, token, send=request):
     bundle = change.beside(runner.box_of(realm, {"id": row["job"], "attempt": row["attempt"]}), "bundle")
     sign_commit(send, token, want, *read_change(bundle, want["head"]))
     made = send(token, "POST", f"/repos/{want['repo']}/pulls", {
-        "title": want["title"], "body": want["body"], "head": want["branch"], "base": base, "draft": True})
+        "title": want["title"], "body": want["body"], "head": want["branch"], "base": base, "draft": False})
     return made["html_url"]
 
 

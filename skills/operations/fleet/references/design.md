@@ -391,9 +391,9 @@ A worker cannot write to any service. It leaves a request in a file, and then:
    GitHub make the commit with the GraphQL mutation `createCommitOnBranch` (one fixed document, all values as
    variables, `expectedHeadOid` the parent, the approved title as headline). GitHub signs that commit with the same
    token; there is no signing key and no setting. A GraphQL `errors` reply is a failure even with HTTP 200. The writer
-   then reads the commit back and opens the draft pull request only if its parent and tree are the approved ones and
-   GitHub calls the signature valid. Otherwise it fails and says the branch was left behind for a person to remove;
-   the writer has no delete.
+   then reads the commit back and opens the pull request (ready for review) only if its parent and tree are the approved
+   ones and GitHub calls the signature valid. Otherwise it fails and says the branch was left behind for a person to
+   remove; the writer has no delete.
 2. The gate accepts only the writes listed in `lib/fleet/gate.py`. Nothing there can send mail, merge, or delete.
 3. A person sees the exact payload, with every changed file listed, and says yes, unless the realm's
    `allow` list covers it.

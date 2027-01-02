@@ -32,7 +32,7 @@ The next `fleet up` connects it.
 
 ## What a write request looks like
 
-Each request is a DM with a header such as `D3: draft pull request`, then the title, repo, branch and commit (short and
+Each request is a DM with a header such as `D3: pull request`, then the title, repo, branch and commit (short and
 full), the body, and the changed files in a fixed-width block, then Yes and No buttons. Every field is shown, and the
 text is always literal: a mention, link or `*bold*` in it is shown as typed, never acted on.
 
