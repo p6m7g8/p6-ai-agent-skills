@@ -204,15 +204,15 @@ class InputsConfigTest(RealmCase):
     def test_each_source_is_allowed_with_what_it_needs_and_none_is_the_default(self):
         self.assertEqual(self.parse().inputs, ())
         google = {"gws_config": "/g/one"}
-        self.assertEqual(self.parse(inputs=["gcal"], **google).inputs, ("gcal",))
+        self.assertEqual(self.parse(inputs=["gcal", "gmail"], **google).inputs, ("gcal", "gmail"))
         both = {"slack_channels": ["CTESTROOM1"]}
         self.assertEqual(self.parse(inputs=["slack"], **both).inputs, ("slack",))  # no gws_config
-        self.assertEqual(self.parse(inputs=["gcal", "slack"], **google, **both).inputs,
-                         ("gcal", "slack"))
+        self.assertEqual(self.parse(inputs=["gcal", "gmail", "slack"], **google, **both).inputs,
+                         ("gcal", "gmail", "slack"))
 
     def test_errors_name_what_is_missing(self):
         for source, change, missing in (
-                ("gcal", {}, "gws_config"),
+                ("gcal", {}, "gws_config"), ("gmail", {}, "gws_config"),
                 ("slack", {}, "slack_channels"),
                 ("slack", {"slack_channels": []}, "slack_channels")):
             with self.assertRaisesRegex(config.ConfigError, f"{source} inputs need {missing}"):
@@ -225,7 +225,7 @@ class InputsConfigTest(RealmCase):
 
     def test_realms_that_only_poll_share_no_google_login_or_channel(self):
         (self.tmp / "c").mkdir()
-        mine = {**RAW, "name": "alpha", "repos": {}, "github": {}, "inputs": ["gcal", "slack"],
+        mine = {**RAW, "name": "alpha", "repos": {}, "github": {}, "inputs": ["gmail", "slack"],
                 "gws_config": "/g/one", "slack_channels": ["CTESTROOM1"], "slack_user": "U0000ME1"}
         theirs = {**mine, "name": "beta", "gws_config": "/g/two", "slack_channels": ["C9999999999"]}
         (self.tmp / "c/alpha.json").write_text(json.dumps(mine))
@@ -235,7 +235,7 @@ class InputsConfigTest(RealmCase):
                 with self.assertRaisesRegex(config.ConfigError, "overlap", msg=share):
                     config.load("alpha")
             else:
-                self.assertEqual(config.load("alpha").inputs, ("gcal", "slack"))
+                self.assertEqual(config.load("alpha").inputs, ("gmail", "slack"))
 
 
 class PublicRepoTest(unittest.TestCase):

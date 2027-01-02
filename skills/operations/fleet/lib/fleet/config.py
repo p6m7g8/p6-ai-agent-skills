@@ -16,10 +16,11 @@ ROLES = ("dispatcher", "worker", "checker")
 KEYS = {"name", "color", "max_workers", "models", "job_budget_usd", "day_budget_usd", "repos", "domains",
         "github", "allow", "slack_user", "inputs", "gws_config", "research", "lookups", "atlassian", "efforts",
         "slack_channels"}
-INPUTS = ("gcal", "slack")
+INPUTS = ("gcal", "gmail", "slack")
 # Each polled source, and what its realm must set: gws_config is this realm's own Google login folder.
 _GOOGLE = [("gws_config", lambda raw: raw.get("gws_config"))]
-INPUT_NEEDS = {"gcal": _GOOGLE, "slack": [("slack_channels", lambda raw: raw.get("slack_channels"))]}
+INPUT_NEEDS = {"gcal": _GOOGLE, "gmail": _GOOGLE,
+               "slack": [("slack_channels", lambda raw: raw.get("slack_channels"))]}
 # Each source, and the setting it needs besides its token.
 LOOKUPS = {"gmail": "gws_config", "gcal": "gws_config", "gdrive": "gws_config", "jira": "atlassian",
            "confluence": "atlassian", "hubspot": "", "rocketlane": "", "intercom": "",
