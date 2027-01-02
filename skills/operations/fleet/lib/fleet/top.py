@@ -23,6 +23,27 @@ NOTES = {"dead": "ended without a clean stop; see its log", "unknown": "started 
 STATE_W = 11
 ETA_RUNS, ETA_MIN, ETA_CACHE, ETA_MAX = 20, 3, 60, 6 * 3600
 NAME_W = 13
+MODEL_W, EPIC_W, JOB_MIN = 26, 20, 30  # most cells a MODEL and an EPIC column take; least cells JOB keeps
+CENTRAL = "central"
+
+
+def built_note(job, checks) -> str:
+    """What a job in `checking` says: it is built, and who reviews it. Display only."""
+    check = checks.get(job["id"])
+    if check and check["state"] in ("running", "stalled") and check["worker"]:
+        return f"built; {check['worker'].rpartition('.')[2]} is reviewing it"
+    return "built; waits for a checker"
+
+
+def checks_of(jobs) -> dict:
+    """The check job that has not ended for each job, by the id of the job it checks."""
+    return {j["parent"]: j for j in jobs if j["kind"] == "check" and j["state"] not in ledger.ENDED}
+
+
+def shown_title(job) -> str:
+    """A check's stored title is `check #N: title`; once a checker has it, the screen says what it does."""
+    title, at = job["title"], job["kind"] == "check" and job["state"] in ("running", "stalled")
+    return "reviewing " + title[6:] if at and title.startswith("check #") else title
 
 
 def alive(pid) -> bool:
@@ -110,7 +131,7 @@ def eta_of(job, now) -> str:
 def requests_of(jobs, kids, now) -> list:
     """The goals the user gave that have not ended, oldest first: a plan, or a job given directly with no parent. An
     item from outside that is still held is not one of them. Review stays, as it waits for a person."""
-    out = []
+    out, checks = [], checks_of(jobs)
     for job in sorted(jobs, key=lambda j: j["id"]):
         goal = job["kind"] == "plan" or job["parent"] is None and job["kind"] in ("work", "research")
         if not goal or job["state"] in ("done", "failed", "cancelled", "held"):
@@ -121,7 +142,7 @@ def requests_of(jobs, kids, now) -> list:
         elif job["state"] == "underway" and total:
             how = f"waits for its {total} jobs, {ended} ended"
         else:
-            how = {"review": "needs you: review", "checking": "being checked",
+            how = {"review": "needs you: review", "checking": built_note(job, checks),
                    "stalled": "stalled"}.get(job["state"], job["why"] or job["state"])
         out.append({"n": len(out) + 1, "id": job["id"], "created": job["created"], "how": how, "title": job["title"],
                     "state": job["state"]})
@@ -179,13 +200,20 @@ def snapshot(realm, now=None, is_alive=alive, cache=None) -> dict:
         if job["state"] == "running":  # what it does now; never for a run that stalled or ended
             path = realm.state / "jobs" / f"{job['id']}.{job['attempt']}.now"
             job.update(activity.read(path, now, job["attempt"]) or {"now": "", "tasks": []})
-    helpers = [{"name": n, "state": helper_state(realm, n, is_alive)} for n in wanted(realm)]
+    for job in jobs:  # the model that ran it, else the one that will; a lookup runs no model
+        role = KINDS[job["kind"]]
+        job["label"] = "" if job["kind"] == "lookup" else launcher.model_label(realm, role, job["model"])
+    helpers = [{"name": n, "state": helper_state(realm, n, is_alive), "job": busy.get(n), "label": "",
+                "epic": ""} for n in wanted(realm)]
+    for helper in helpers:  # a helper's own job (the reader's lookup) is shown on its row
+        helper["title"], helper["id"] = (helper["job"]["title"], helper["job"]["id"]) if helper["job"] else ("", None)
+    skip = {h["name"] for h in helpers}  # a helper that also says hello as a worker has the one row
     return {"now": now, "jobs": jobs, "workers": workers, "spent": spent, "done": done, "writes": writes,
-            "rows": window_rows(realm, opened, workers, busy, now), "helpers": helpers,
+            "rows": window_rows(realm, opened, workers, busy, now, skip), "helpers": helpers,
             "requests": requests_of(jobs, kids, now)}
 
 
-def window_rows(realm, opened, workers, busy, now) -> list:
+def window_rows(realm, opened, workers, busy, now, skip=()) -> list:
     """One row for each window, and for each live worker that has none. `job` is the one it is running."""
     try:
         young = now - (realm.state / "windows.json").stat().st_mtime < GRACE
@@ -193,7 +221,7 @@ def window_rows(realm, opened, workers, busy, now) -> list:
         young = False
     have = {w["name"]: w for w in workers}
     rows = []
-    for name in sorted({*opened, *have}, key=lambda n: (KIND_ORDER.get(launcher.role_of(n), 9), n)):
+    for name in sorted({*opened, *have} - set(skip), key=lambda n: (KIND_ORDER.get(launcher.role_of(n), 9), n)):
         worker, job = have.get(name), busy.get(name)
         if name == "top":
             state = "up"
@@ -203,8 +231,11 @@ def window_rows(realm, opened, workers, busy, now) -> list:
             state = "lost"
         else:
             state = job["state"] if job else "idle"
+        role = launcher.role_of(name)
+        label = launcher.model_label(realm, role, job["model"] if job else "") if role != "reader" else ""
         rows.append({"name": name, "worker": name, "state": state, "job": job, "title": job["title"] if job else "",
-                     "id": job["id"] if job else None})
+                     "id": job["id"] if job else None, "label": label,
+                     "epic": worker["epic"] if worker else "" if name == "top" else launcher.group_of(name)})
     return rows
 
 
@@ -247,12 +278,15 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
         lines.extend((style if n == 0 else rest or style, part) for n, part in enumerate(wrapped))
 
     rows = order_rows(snap["rows"], by)
-    on_window = {r["job"]["id"] for r in rows if r["job"]}
+    helpers = snap["helpers"]
+    held = [r["job"] for r in rows + helpers if r.get("job")]  # on a window's row or a helper's, so not under JOBS
+    on_window = {j["id"] for j in held}
     asked = {q["id"] for q in snap["requests"]}  # listed under REQUESTS, so not again under JOBS
     jobs = [j for j in rank(snap["jobs"], by) if j["id"] not in on_window | asked and not (
         j["state"] in ("done", "cancelled") or not status and gone(j, now))]
+    checks = checks_of(snap["jobs"])
     count = {}
-    for job in {j["id"]: j for j in [r["job"] for r in rows if r["job"]] + jobs + [
+    for job in {j["id"]: j for j in held + jobs + [
             j for j in snap["jobs"] if j["id"] in asked]}.values():
         count[job["state"]] = count.get(job["state"], 0) + 1
     stamp = time.strftime("%a %b %-d %-I:%M:%S %p %Z", time.localtime(now))
@@ -277,32 +311,50 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
                  f"{clean(ask['title'])}", " " * 8)
     if fancy:
         lines.append(("rule", look.rule("WINDOWS", width, fancy)))
+    shown = [*rows, *helpers, *jobs]  # MODEL and EPIC take what their longest value needs, up to a limit
+    mw = min(max([5, *(len(x.get("label") or "") for x in shown)]), MODEL_W)
+    ew = min(max([4, *(len(x.get("epic") or CENTRAL) for x in shown)]), EPIC_W)
+
+    def before(wide, eta, cols=True):  # the cells before JOB
+        return 8 + STATE_W + 1 + 7 + 4 * wide + 1 + 6 + 2 + 7 * eta + NAME_W + 1 + (mw + ew + 2) * cols
+
+    # MODEL and EPIC come first: TRY, then ETA, give way for them. With no JOB_MIN left they go into the JOB text.
     wide, eta = width >= 100, width >= 80
+    steps = ((wide, eta), (False, eta), (False, False))
+    cols = next(((w, e) for w, e in steps if size - before(w, e) >= JOB_MIN), None)
+    if cols:
+        wide, eta = cols
+    plen = before(wide, eta, bool(cols))
     tries = f" {'TRY':>3}" if wide else ""
-    cols = f" S {'ID':>4} {'STATE':<{STATE_W}} {'FOR':>7}{tries} {'COST':>6}  " + f"{'ETA':<7}" * eta
-    lines.append(("head" if fancy else "title", f"{cols}{'WORKER':<{NAME_W}} JOB"))
+    both = f"{'MODEL':<{mw}} {'EPIC':<{ew}} " if cols else ""
+    head = f" S {'ID':>4} {'STATE':<{STATE_W}} {'FOR':>7}{tries} {'COST':>6}  " + f"{'ETA':<7}" * eta
+    lines.append(("head" if fancy else "title", f"{head}{'WORKER':<{NAME_W}} {both}JOB"))
     head_at = len(lines) - 1
     first, items = len(lines), []
-    plen = 8 + STATE_W + 1 + 7 + 4 * wide + 1 + 6 + 2 + 7 * eta + NAME_W + 1  # the columns before JOB
     said = [] if status else [j["now"] for j in snap["jobs"] if j["state"] == "running" and j.get("now")]
     said += [] if status else [t["now"] for j in snap["jobs"] if j["state"] == "running" for t in j.get("tasks", ())]
-    room = size - plen
-    nw = min(max(map(len, said)), max(12, room * 2 // 5)) if said and room >= 36 else 0  # the NOW column
+    room = size - plen - JOB_MIN - 1  # what NOW may take, so that JOB keeps its least
+    nw = min(max(map(len, said)), room, max(12, (size - plen) * 2 // 5)) if said and room >= 12 else 0  # NOW column
 
-    def entry(state, name, job=None, note="", since=None, select=None, now_text="", left=""):
-        """One table row: its state word, its name, and what it holds. A job may also come without a window."""
+    def entry(state, name, job=None, note="", since=None, select=None, now_text="", left="", tag=None):
+        """One table row: its state word, its name, and what it holds. A job may also come without a window. `tag`
+        is the (model, epic) of a row that has them: a cell of its own, or the start of the JOB text if narrow."""
         job = job or {}
         why = f"[{clean(job['why'])}] " if job.get("why") else ""
-        epic = f"{clean(job['epic'])}: " if job.get("epic") else ""
+        body = clean(job["note"] if job.get("note") else shown_title(job)) if job else note
         bad = "bad" if why.startswith(("[blocked", "[day", "[no")) else "dim"
         ident = f"{job['id']:>4}" if job else " " * 4
         cost = f"{job['cost']:>6.2f}" if job else " " * 6
         since = f"{span(now - since):>7}" if since else " " * 7
         attempt = f" {job['attempt']:>3}" if wide and job else " " * 4 * wide
+        model, epic = map(clean, tag or ("", ""))
+        cells = f"{fit(model, mw)} {fit(epic, ew)} " if cols and tag else " " * (mw + ew + 2) * bool(cols)
+        epic = " ".join(x for x in ((model, epic) if not cols else ()) if x)
+        epic += (": " if body else " ") * bool(epic)
         head = f" {mark(state)} {ident} "
         prefix = (f"{head}{SHOWN.get(state, state):<{STATE_W}} {since}{attempt} {cost}  "
-                  + f"{left:<7}" * eta + f"{fit(clean(name), NAME_W)} ")
-        text = f"{why}{epic}{clean(job['title']) if job else note}"
+                  + f"{left:<7}" * eta + f"{fit(clean(name).rpartition('.')[2], NAME_W)} {cells}")
+        text = f"{why}{epic}{body}"
         style = f"job:{state}:{len(head)}:{len(prefix)}:{len(why)}:{len(epic)}:{bad}"
         start, cut = len(lines), size - nw - 1 if nw else size
         add(style, prefix + text, " " * look.width(prefix), "name", cut)
@@ -316,16 +368,28 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
         job = row["job"]
         since = job["started"] if job and row["state"] in ("running", "stalled") else None
         entry(row["state"], row["name"], job, since=since, select=row, now_text=job.get("now", "") if job else "",
-              left=eta_of(job, now) if job and not status else "")
+              left=eta_of(job, now) if job and not status else "",
+              tag=(row.get("label", ""), row.get("epic") or CENTRAL))
         for task in (job or {}).get("tasks", ()) if not status and row["state"] == "running" else ():
             entry("child", "", note=f"  |_ {task['text']}", now_text=task["now"])
-    for helper in snap["helpers"]:
-        entry(helper["state"], helper["name"], note=NOTES.get(helper["state"], ""))
+    for helper in helpers:  # a helper's own job (the reader's lookup) is on its row; it runs no model
+        job = helper.get("job")
+        state = helper["state"] if not job or helper["state"] != "up" else job["state"]
+        since = job["started"] if job and state in ("running", "stalled") else job and job["created"]
+        entry(state, helper["name"], job, note=NOTES.get(helper["state"], ""), since=since, tag=("", CENTRAL),
+              now_text=job.get("now", "") if job else "")
     if jobs:
         lines.append(("rule" if fancy else "title", look.rule("JOBS", width, fancy)))
     for job in jobs:
         since = job["started"] if job["state"] in ("running", "stalled") else job["finished"] or job["created"]
-        entry(job["state"], job["worker"], job, since=since, select=job, now_text=job.get("now", ""))
+        item, name = job, job["worker"]
+        if job["state"] == "checking":  # its builder is free: say who reviews it, and Enter goes to that window
+            check = checks.get(job["id"], {})
+            item = dict(job, note=f"{built_note(job, checks)}: {clean(job['title'])}",
+                        worker=check.get("worker", "") if check.get("state") == "running" else "")
+            name = ""
+        entry(job["state"], name, item, since=since, select=item, now_text=job.get("now", ""),
+              tag=(job.get("label", ""), job["epic"] or CENTRAL))
     if status:
         over = sorted((j for j in snap["jobs"] if j["state"] in ("done", "cancelled")),
                       key=lambda j: -(j["finished"] or j["created"]))

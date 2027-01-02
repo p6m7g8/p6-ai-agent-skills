@@ -52,14 +52,20 @@ def osascript(script, *args):
     return done.stdout.strip()
 
 
+def model_label(realm, role, model="") -> str:
+    """`model/effort` as a window title and `fleet top` show it: no `claude-` prefix, `default` for no effort. The
+    model is the one given (from the ledger), else the one the config names for the role; empty if neither."""
+    model = model or realm.models.get(role, "")
+    return f"{model.removeprefix('claude-')}/{realm.efforts.get(role, 'default')}" if model else ""
+
+
 def window_title(realm, name):
     """The title shown on a window: `REALM (role) N [model/effort]`, then the epic for a group. Display only."""
     if name == "top":
         return f"{realm.name} (top)"
     epic, _, short = name.rpartition(".")  # an epic name holds no dot
     role, number = re.fullmatch(r"([a-z]+)(\d+)", short).groups()
-    model = realm.models[role].removeprefix("claude-")
-    title = f"{realm.name} ({role}) {number} [{model}/{realm.efforts.get(role, 'default')}]"
+    title = f"{realm.name} ({role}) {number} [{model_label(realm, role)}]"
     return f"{title} {epic}" if epic else title
 
 

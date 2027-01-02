@@ -30,6 +30,12 @@ Cancelling a job also cancels the queued jobs that need it.
 each window (also an idle one) and one for each helper (broker, scaler, github-writer, slack, inbox, reader), for the
 helpers this realm's config calls for. A window whose worker died, or that holds a job and is dead, is red as `lost`;
 one opened in the last minute that has not said hello is `starting`. A worker closed by `fleet down` has no row.
+Each row has a MODEL (`model/effort` as in the window title; the ledger's model for a job that ran, else the role's
+configured one; empty for `top`, helpers and lookups) and an EPIC (`central` for none). They come before NOW, TRY and
+ETA, which give way first. With under 30 cells left for JOB, both move to the start of the JOB text. The reader has one
+row, the helper row, which also shows its lookup; a live reader with no helper row (no lookups configured) keeps its
+window row. A job in `checking` is built and its worker is free: its row says `built; checker1 is reviewing it` (or
+`built; waits for a checker`) and names no worker, and the checker's row says `reviewing #N: title`. Display only.
 A running job is shown on its window's row only. Jobs with no window (queued, checking, held, review, a stalled one
 with no row, a failed one) are listed under JOBS with the reason they wait. A failed job leaves the screen 10 seconds
 after it failed, decided when the screen is drawn; `review` and `held` stay. `fleet status` (and the Slack

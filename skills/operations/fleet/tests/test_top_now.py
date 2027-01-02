@@ -169,7 +169,7 @@ class ScreenTest(RealmCase):
         body = {"ts": time.time(), "attempt": self.job["attempt"], **data}
         (path / f"{self.job['id']}.{attempt or self.job['attempt']}.now").write_text(json.dumps(body))
 
-    def draw(self, width=120, **kw):
+    def draw(self, width=150, **kw):
         snap = top.snapshot(self.realm, is_alive=lambda pid: True)
         return snap, [t for _, t in top.render(self.realm, snap, width, **kw)[0]]
 
@@ -182,16 +182,16 @@ class ScreenTest(RealmCase):
         self.assertRegex(lines[row + 1], r"^ +  \|_ scan the repo +Read a\.py$")
         self.assertIn("NOW", "\n".join(lines))
         for fancy in (False, True):  # the same ASCII marker in both modes
-            shown = top.render(self.realm, snap, 120, fancy=fancy)[0]
+            shown = top.render(self.realm, snap, 150, fancy=fancy)[0]
             self.assertIn("|_ scan the repo", "\n".join(t for _, t in shown))
 
     def test_a_narrow_window_drops_now_before_job(self):
         self.put({"now": "Bash pytest -q"})
-        for width in (60, 80):
+        for width in (60, 80, 100, 120):  # MODEL and EPIC come before NOW, so it needs a wider window than it did
             _, lines = self.draw(width)
             self.assertNotIn("Bash pytest", "\n".join(lines))
             self.assertIn("build", "\n".join(lines))
-        for width in (100, 120, 200):
+        for width in (150, 200):
             _, lines = self.draw(width)
             self.assertIn("Bash pytest", "\n".join(lines))
             self.assertTrue(all(look.width(t) <= width - 1 for t in lines))
