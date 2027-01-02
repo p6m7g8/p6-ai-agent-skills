@@ -1,5 +1,8 @@
-"""Opens approved draft pull requests. It can do nothing else: no merge, no delete, no push to an existing branch."""
+"""Opens approved draft pull requests. It can do nothing else: no merge, no delete, no push, no change to an existing
+branch. GitHub itself makes the commit (and signs it) on a new branch."""
+import base64
 import json
+import os
 import subprocess
 import tempfile
 import time
@@ -10,7 +13,9 @@ from . import broker, change, runner, secret
 from .handover import quiet_git
 
 API = "https://api.github.com"
-HELPER = '!f() { echo username=x-access-token; echo "password=$FLEET_PUSH_AUTH"; }; f'
+COMMIT = """mutation($input: CreateCommitOnBranchInput!) {
+  createCommitOnBranch(input: $input) { commit { oid } }
+}"""
 
 
 def request(token, method, path, body=None):
@@ -24,22 +29,80 @@ def request(token, method, path, body=None):
         raise OSError(f"GitHub said {exc.code}: {exc.read(300).decode(errors='replace')}") from None
 
 
-def push(token, bundle, sha, branch, url):
-    """Push one commit to a branch that must not exist yet, from a clean repo the worker never touched."""
+def git_bytes(where, *args) -> bytes:
+    """Git output byte for byte, with no config but the repo's own (for a repo this code made)."""
+    alone = {"PATH": os.environ["PATH"], "HOME": "/var/empty", "GIT_CONFIG_GLOBAL": "/dev/null",
+             "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+    done = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(where), *args], env=alone,
+                          capture_output=True, timeout=300)
+    if done.returncode:
+        raise OSError(f"git {args[0]} failed")
+    return done.stdout
+
+
+def read_change(bundle, sha):
+    """From a clean repo the worker never touched, read the parent, tree and files of the approved commit."""
     with tempfile.TemporaryDirectory(prefix="fleet-push") as clean:
         if change.unpack(bundle, clean) != sha:
             raise OSError("the commit is not the one that was approved")
-        quiet_git(clean, "-c", "credential.helper=", "-c", f"credential.helper={HELPER}", "push", "-q",
-                  f"--force-with-lease=refs/heads/{branch}:", url, f"{sha}:refs/heads/{branch}", FLEET_PUSH_AUTH=token)
+        parents = quiet_git(clean, "rev-list", "--parents", "-n1", sha).split()[1:]
+        if len(parents) != 1:
+            raise OSError("the commit must have exactly one parent")
+        tree = quiet_git(clean, "rev-parse", f"{sha}^{{tree}}")
+        raw = git_bytes(clean, "diff-tree", "-r", "-z", "--no-renames", "--no-ext-diff", parents[0], sha).split(b"\0")
+        adds, dels = [], []
+        for meta, name in zip(raw[0::2], raw[1::2]):
+            old, new, _, blob, kind = meta.lstrip(b":").decode().split(" ")
+            try:
+                path = name.decode()
+            except UnicodeDecodeError:
+                raise OSError("a file name is not text, and GitHub cannot take it") from None
+            if {old, new} & {"120000", "160000"}:
+                raise OSError(f"{path}: GitHub cannot carry a symlink or a submodule")
+            if kind == "D":
+                dels.append({"path": path})
+                continue
+            if kind == "M" and old != new:
+                raise OSError(f"{path}: GitHub cannot change the mode of a file")
+            if kind == "A" and new != "100644":
+                raise OSError(f"{path}: GitHub cannot make a new file executable")
+            if kind not in ("A", "M"):
+                raise OSError(f"{path}: GitHub cannot carry this kind of change ({kind})")
+            contents = base64.b64encode(git_bytes(clean, "cat-file", "blob", blob)).decode()
+            adds.append({"path": path, "contents": contents})
+        return parents[0], tree, adds, dels
 
 
-def draft_pr(realm, row, token, send=request, url=None):
+def sign_commit(send, token, want, parent, tree, adds, dels):
+    """Make the commit on a new branch through GitHub, so that GitHub signs it, and check what it made."""
+    repo = want["repo"]
+    # A new branch at the parent: this fails if the branch exists, and then nothing else happens.
+    send(token, "POST", f"/repos/{repo}/git/refs", {"ref": f"refs/heads/{want['branch']}", "sha": parent})
+    try:
+        answer = send(token, "POST", "/graphql", {"query": COMMIT, "variables": {"input": {
+            "branch": {"repositoryNameWithOwner": repo, "branchName": want["branch"]}, "expectedHeadOid": parent,
+            "message": {"headline": want["title"]}, "fileChanges": {"additions": adds, "deletions": dels}}}})
+        if answer.get("errors"):
+            raise OSError(f"GitHub refused the commit: {json.dumps(answer['errors'])[:300]}")
+        oid = answer["data"]["createCommitOnBranch"]["commit"]["oid"]
+        made = send(token, "GET", f"/repos/{repo}/git/commits/{oid}")
+        if [p["sha"] for p in made["parents"]] != [parent]:
+            raise OSError("the new commit does not sit on the approved parent")
+        if made["tree"]["sha"] != tree:
+            raise OSError(f"the tree is {made['tree']['sha']}, not the approved {tree}")
+        if made["verification"]["verified"] is not True:
+            raise OSError(f"the signature is not valid ({made['verification'].get('reason')})")
+    except (OSError, KeyError, TypeError, AttributeError) as exc:
+        raise OSError(f"{exc}; the branch {want['branch']} was left behind for a person to remove") from None
+
+
+def draft_pr(realm, row, token, send=request):
     want = json.loads(row["payload"])
     if want["repo"] not in realm.github.values():
         raise OSError("that repo is not in this realm")
     base = send(token, "GET", f"/repos/{want['repo']}")["default_branch"]
     bundle = change.beside(runner.box_of(realm, {"id": row["job"], "attempt": row["attempt"]}), "bundle")
-    push(token, bundle, want["head"], want["branch"], url or f"https://github.com/{want['repo']}.git")
+    sign_commit(send, token, want, *read_change(bundle, want["head"]))
     made = send(token, "POST", f"/repos/{want['repo']}/pulls", {
         "title": want["title"], "body": want["body"], "head": want["branch"], "base": base, "draft": True})
     return made["html_url"]

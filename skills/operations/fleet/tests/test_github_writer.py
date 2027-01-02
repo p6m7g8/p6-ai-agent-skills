@@ -3,7 +3,7 @@ import subprocess
 
 from .helpers import RAW, SandboxCase
 
-from fleet import broker, config, github_writer, runner, sandbox
+from fleet import broker, change, config, github_writer, runner, sandbox
 
 
 def git(where, *args):
@@ -28,17 +28,35 @@ class GithubWriterTest(SandboxCase):
         self.realm = config.parse({**RAW, "name": "alpha", "repos": {"demo": str(self.src)}})
         self.b = broker.Broker(self.realm)
         self.addCleanup(self.b.db.close)
-        self.sent = []
+        self.sent, self.taken = [], False
 
     def ask(self, op, **args):
         return getattr(self.b, op)(**{k: 0 if k == "wait" else v for k, v in args.items()})
 
     def send(self, token, method, path, body=None):
+        """A fake GitHub: it takes a new branch, makes a signed commit with the tree that was approved."""
         self.sent.append((method, path, body))
+        if path.endswith("/git/refs") and self.taken:
+            raise OSError("GitHub said 422: Reference already exists")
+        if path.startswith("/repos/octocat/demo/git/commits/"):
+            head = git(self.tmp, "--git-dir", str(self.tmp / "h"), "rev-parse", "HEAD")
+            return {"parents": [{"sha": git(self.src, "rev-parse", "main")}], "verification": {"verified": True},
+                    "tree": {"sha": git(self.tmp, "--git-dir", str(self.tmp / "h"), "rev-parse", f"{head}^{{tree}}")}}
+        if path == "/graphql":
+            return {"data": {"createCommitOnBranch": {"commit": {"oid": "c" * 40}}}}
         return {"default_branch": "main", "html_url": "https://example/pull/1"}
 
     def do(self, realm, row, token):
-        return github_writer.draft_pr(realm, row, token, self.send, url=str(self.hub))
+        box = runner.box_of(realm, {"id": row["job"], "attempt": row["attempt"]})
+        git(self.tmp, "init", "-q", "--bare", str(self.tmp / "h"))
+        git(self.tmp, "--git-dir", str(self.tmp / "h"), "fetch", "-q", str(change.beside(box, "bundle")), "HEAD:refs/h")
+        git(self.tmp, "--git-dir", str(self.tmp / "h"), "symbolic-ref", "HEAD", "refs/h")
+        return github_writer.draft_pr(realm, row, token, self.send)
+
+    def added(self):
+        """The files sent to the commit mutation."""
+        call = next((c for c in self.sent if c[1] == "/graphql"), None)
+        return call and [a["path"] for a in call[2]["variables"]["input"]["fileChanges"]["additions"]]
 
     def work(self, attack=""):
         def worker(realm, job, box, ask, token):
@@ -76,8 +94,9 @@ class GithubWriterTest(SandboxCase):
         self.assertIsNone(github_writer.step(self.realm, self.ask, "tok", self.do))
         self.b.decide(1, row["sha"], True, "me")
         self.assertEqual(github_writer.step(self.realm, self.ask, "tok", self.do), "https://example/pull/1")
-        self.assertEqual(git(self.hub, "show", "fleet/job-1:new.txt"), "new")
-        self.assertEqual(git(self.hub, "show", "main:a.txt"), "start")
+        self.assertEqual(self.added(), ["new.txt"])
+        refs = next(c for c in self.sent if c[1].endswith("/git/refs"))
+        self.assertEqual(refs[2], {"ref": "refs/heads/fleet/job-1", "sha": git(self.src, "rev-parse", "main")})
         method, path, body = self.sent[-1]
         self.assertEqual((method, path), ("POST", "/repos/octocat/demo/pulls"))
         self.assertEqual((body["draft"], body["base"]), (True, "main"))
@@ -96,11 +115,12 @@ class GithubWriterTest(SandboxCase):
 
     def test_never_overwrites_a_branch(self):
         row = self.work()
-        git(self.hub, "branch", "fleet/job-1", "main")
+        self.taken = True
         self.b.decide(1, row["sha"], True, "me")
         github_writer.step(self.realm, self.ask, "tok", self.do)
         self.assertEqual(self.b.write(1)["state"], "unsure")
-        self.assertEqual(git(self.hub, "rev-parse", "fleet/job-1"), git(self.hub, "rev-parse", "main"))
+        self.assertIsNone(self.added())
+        self.assertFalse(any(c[1].endswith("/pulls") for c in self.sent))
 
     def test_work_changed_after_approval_is_not_pushed(self):
         row = self.work()
@@ -110,7 +130,7 @@ class GithubWriterTest(SandboxCase):
         git(work, "add", ".")
         git(work, "commit", "-qm", "late")
         github_writer.step(self.realm, self.ask, "tok", self.do)
-        self.assertNotIn("late.txt", git(self.hub, "ls-tree", "-r", "--name-only", "fleet/job-1"))
+        self.assertEqual(self.added(), ["new.txt"])
 
     def test_can_only_open_drafts(self):
         text = (config.Path(github_writer.__file__)).read_text()
