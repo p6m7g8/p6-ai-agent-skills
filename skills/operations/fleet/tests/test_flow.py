@@ -306,7 +306,7 @@ class WindowsTest(RealmCase):
 
     def test_title_goes_to_osascript_as_an_argument(self):
         self.w.open("search.worker1", "/x/fleet worker alpha search.worker1 worker")
-        script, title, *_ = self.calls[-1]
+        script, title, *_ = self.calls[0]
         self.assertEqual(title, "alpha (worker) 1 [sonnet-5-5/default] search")
         self.assertNotIn("alpha", script)
         self.assertEqual(self.w.all(), {"search.worker1": 42})
