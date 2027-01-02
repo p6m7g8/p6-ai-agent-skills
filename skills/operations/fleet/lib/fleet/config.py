@@ -16,7 +16,10 @@ ROLES = ("dispatcher", "worker", "checker")
 KEYS = {"name", "color", "max_workers", "models", "job_budget_usd", "day_budget_usd", "repos", "domains",
         "github", "allow", "slack_user", "inputs", "gws_config", "research", "lookups", "atlassian", "efforts",
         "slack_channels"}
-INPUTS = ("gcal",)
+INPUTS = ("gcal", "slack")
+# Each polled source, and what its realm must set: gws_config is this realm's own Google login folder.
+_GOOGLE = [("gws_config", lambda raw: raw.get("gws_config"))]
+INPUT_NEEDS = {"gcal": _GOOGLE, "slack": [("slack_channels", lambda raw: raw.get("slack_channels"))]}
 # Each source, and the setting it needs besides its token.
 LOOKUPS = {"gmail": "gws_config", "gcal": "gws_config", "gdrive": "gws_config", "jira": "atlassian",
            "confluence": "atlassian", "hubspot": "", "rocketlane": "", "intercom": "",
@@ -131,9 +134,6 @@ def parse(raw: dict) -> Realm:
         raise ConfigError(f"only these writes can skip approval: {sorted(CAN_ALLOW)}")
     if user and not re.match(r"^[UW][A-Z0-9]{6,}$", user):
         raise ConfigError("slack_user must be a Slack member id")
-    inputs, gws = tuple(raw.get("inputs", ())), raw.get("gws_config", "")
-    if not set(inputs) <= set(INPUTS) or (inputs and not gws):
-        raise ConfigError(f"inputs may only be {INPUTS}, and need gws_config, this realm's own Google login folder")
     research = raw.get("research", "off")
     if research not in RESEARCH:
         raise ConfigError(f"research must be one of {RESEARCH}")
@@ -156,6 +156,16 @@ def parse(raw: dict) -> Realm:
         raise ConfigError("slack_channels must be a list of channel ids, such as C01234ABCDE")
     if len(set(channels)) != len(channels):
         raise ConfigError("slack_channels lists a channel twice")
+    inputs, gws = raw.get("inputs", []), raw.get("gws_config", "")
+    if not isinstance(inputs, list) or not all(isinstance(i, str) for i in inputs) or len(set(inputs)) != len(inputs):
+        raise ConfigError("inputs must be a list of names, each once")
+    if not set(inputs) <= set(INPUTS):
+        raise ConfigError(f"inputs may only be {INPUTS}")
+    for source in inputs:
+        for need, have in INPUT_NEEDS[source]:
+            if not have(raw):
+                raise ConfigError(f"{source} inputs need {need} in this realm's config")
+    inputs = tuple(inputs)
     return Realm(name, color, dict(models), workers, float(budgets[0]), float(budgets[1]), repos, domains,
                  dict(github), allow, user, inputs, str(Path(gws).expanduser()) if gws else "",
                  research, lookups, dict(atlassian), dict(efforts), tuple(channels), owners)

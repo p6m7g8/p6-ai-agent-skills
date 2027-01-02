@@ -1,11 +1,13 @@
 """Brings in items from outside services. Each waits for a person's yes before any model sees it."""
+import itertools
 import json
 import os
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 
-from . import broker
+from . import broker, intake, secret, slack_read
+from .sandbox import SandboxError
 
 EVERY = 300  # seconds; these services cannot tell a laptop that something changed
 BEAT = 3
@@ -34,7 +36,26 @@ def gcal(realm, now, read=gws):
                "body": f"Starts: {start.get('dateTime') or start.get('date', '')}\n{event.get('description', '')}"}
 
 
-READERS = {"gcal": gcal}
+def slack(realm, now):
+    """Recent messages and thread replies in this realm's channels, with the `slack-read` token."""
+    from . import reader  # reader imports this module, so not at the top
+    return slack_read.messages(realm, now, reader.fetch, secret.read)
+
+
+READERS = {"gcal": gcal, "slack": slack}
+KNOWN = (broker.Refused, OSError, ValueError, KeyError, SandboxError, subprocess.SubprocessError)
+
+
+def reason(exc):
+    """What to say of a failure. Only known kinds give their text, and never more than a line."""
+    text = f"{type(exc).__name__}: {exc}" if isinstance(exc, KNOWN) else type(exc).__name__
+    return intake.line(text)[:300]
+
+
+def turns(lists):
+    """One item from each source in turn, so one busy source cannot keep the others out of the places."""
+    for row in itertools.zip_longest(*lists):
+        yield from (pair for pair in row if pair)
 
 
 def step(realm, ask, now=None, readers=READERS, said=()):
@@ -42,22 +63,23 @@ def step(realm, ask, now=None, readers=READERS, said=()):
 
     `said` holds the notes of the last pass, so a trouble that lasts is noted once.
     """
-    now, new, notes = now or datetime.now(timezone.utc), 0, set()
+    now, new, notes, found = now or datetime.now(timezone.utc), 0, set(), []
 
     def note(source, exc):
-        text = f"{source}: {type(exc).__name__}: {exc}"
+        text = f"{source}: {reason(exc)}"
         if text not in notes and text not in said:
             ask("note", text=text)
         notes.add(text)
 
     for source in realm.inputs:
         try:
-            for item in readers[source](realm, now):
-                try:
-                    new += ask("offer", source=source, item=item) is not None
-                except (ValueError, broker.Refused) as exc:
-                    note(source, exc)
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            found.append([(source, item) for item in readers[source](realm, now)])
+        except Exception as exc:  # one source's trouble, whatever it is, stops only that source
+            note(source, exc)
+    for source, item in turns(found):
+        try:
+            new += ask("offer", source=source, item=item) is not None
+        except (ValueError, broker.Refused) as exc:
             note(source, exc)
     return new, notes
 

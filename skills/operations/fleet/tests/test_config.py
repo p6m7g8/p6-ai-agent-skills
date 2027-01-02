@@ -197,6 +197,47 @@ class RepoGroupTest(RealmCase):
         self.assertIn("some-owner/one", realm.github.values())
 
 
+class InputsConfigTest(RealmCase):
+    def parse(self, **change):
+        return config.parse({**RAW, **change})
+
+    def test_each_source_is_allowed_with_what_it_needs_and_none_is_the_default(self):
+        self.assertEqual(self.parse().inputs, ())
+        google = {"gws_config": "/g/one"}
+        self.assertEqual(self.parse(inputs=["gcal"], **google).inputs, ("gcal",))
+        both = {"slack_channels": ["CTESTROOM1"]}
+        self.assertEqual(self.parse(inputs=["slack"], **both).inputs, ("slack",))  # no gws_config
+        self.assertEqual(self.parse(inputs=["gcal", "slack"], **google, **both).inputs,
+                         ("gcal", "slack"))
+
+    def test_errors_name_what_is_missing(self):
+        for source, change, missing in (
+                ("gcal", {}, "gws_config"),
+                ("slack", {}, "slack_channels"),
+                ("slack", {"slack_channels": []}, "slack_channels")):
+            with self.assertRaisesRegex(config.ConfigError, f"{source} inputs need {missing}"):
+                self.parse(inputs=[source], **change)
+
+    def test_unknown_or_malformed_inputs_are_refused(self):
+        for bad in (["sms"], "gcal", ["gcal", "gcal"], [5], None):
+            with self.assertRaises(config.ConfigError, msg=bad):
+                self.parse(inputs=bad, gws_config="/g/one")
+
+    def test_realms_that_only_poll_share_no_google_login_or_channel(self):
+        (self.tmp / "c").mkdir()
+        mine = {**RAW, "name": "alpha", "repos": {}, "github": {}, "inputs": ["gcal", "slack"],
+                "gws_config": "/g/one", "slack_channels": ["CTESTROOM1"], "slack_user": "U0000ME1"}
+        theirs = {**mine, "name": "beta", "gws_config": "/g/two", "slack_channels": ["C9999999999"]}
+        (self.tmp / "c/alpha.json").write_text(json.dumps(mine))
+        for share in ({}, {"gws_config": "/g/one"}, {"gws_config": "/g/one/sub"}, {"slack_channels": ["CTESTROOM1"]}):
+            (self.tmp / "c/beta.json").write_text(json.dumps({**theirs, **share}))
+            if share:
+                with self.assertRaisesRegex(config.ConfigError, "overlap", msg=share):
+                    config.load("alpha")
+            else:
+                self.assertEqual(config.load("alpha").inputs, ("gcal", "slack"))
+
+
 class PublicRepoTest(unittest.TestCase):
     def test_no_private_names_or_secrets(self):
         """This repo is public. Org details belong in each org's private repo."""
