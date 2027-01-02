@@ -225,6 +225,9 @@ word for word. `roles/router.md` is the global role file and `roles/dispatcher.m
 role name is `dispatcher` for both. `cancel` of a top goal stops everything below it at any depth. Alerts `done`,
 `failed` and `review` go to main only for goals with no parent.
 
+Worker and checker windows print Claude's full stream-json output as it comes, with only control and hidden characters
+removed, so they can show file contents and tool results.
+
 The dispatcher's window shows job control, not the model's transcript (`lib/fleet/board.py`). It prints a header for
 each goal (round, and the jobs that came back), then only a quiet `thinking` line with the time and step count, never
 the reply or tool inputs. One window runs up to 4 planning rounds at once (`launcher.PLAN_SLOTS`), each with its own

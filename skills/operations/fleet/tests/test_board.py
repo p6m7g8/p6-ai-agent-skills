@@ -88,14 +88,14 @@ class BoardTest(RealmCase):
         self.assertNotIn("jobs", out.getvalue())
         self.assertRegex(out.getvalue(), r"thinking  0:\d\d, 1 steps")
 
-    def test_worker_output_is_unchanged(self):
+    def test_worker_window_keeps_its_header_and_prints_the_stream_whole(self):
         self.b.submit("plain", "p", kind="work")
         text = self.step("worker", "did it")
         self.assertRegex(text, r"\n=== #\d+ plain  \(.*, attempt 1\)\n=== #\d+ checking  \$0.31\n")
         out = io.StringIO()
         line = event("assistant", message={"content": [{"type": "tool_use", "name": "Bash", "input": {"a": 1}}]})
-        show = runner.show(line, out=lambda t: out.write(t + "\n"))
-        self.assertEqual((show, out.getvalue()), ({}, '  > Bash: {"a": 1}\n'))
+        show = runner.show(line + "\n", out=lambda t: out.write(t + "\n"))
+        self.assertEqual((show, out.getvalue()), ({}, line + "\n"))
 
     def test_an_unreadable_ledger_does_not_stop_the_job(self):
         self.realm.db.rename(self.realm.db.with_name("gone.db"))

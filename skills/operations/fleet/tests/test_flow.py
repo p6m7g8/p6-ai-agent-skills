@@ -1,9 +1,11 @@
 """Runs whole jobs through the broker with a fake Claude, plus the launcher."""
+import io
 import json
 import subprocess
 import tarfile
 import threading
 import unittest
+from contextlib import redirect_stdout
 from unittest import mock
 
 from .helpers import RAW, RealmCase
@@ -115,9 +117,6 @@ class FlowTest(RealmCase):
             self.step("worker", "never")
         self.assertNotEqual(self.ask("job", job_id=job)["state"], "running")
 
-    def test_output_that_is_not_an_event_is_ignored(self):
-        self.assertEqual([runner.show(line) for line in ("[]", "5", "null", "{", '"x"')], [{}] * 5)
-
     def test_killed_claude_is_charged_the_full_job_budget(self):
         self.b.submit("t", "p")
         job = self.b.claim("w", "worker")
@@ -146,11 +145,64 @@ class FlowTest(RealmCase):
             runner.run_claude(self.realm, job, box, self.ask, "")
         self.assertEqual(seen[seen.index("--effort") + 1], "high")
 
-    def test_model_output_cannot_drive_the_terminal(self):
+    def test_control_characters_are_removed_from_the_stream_but_escapes_stay_escaped(self):
         out = []
-        runner.show(json.dumps({"type": "assistant", "message": {"content": [
-            {"type": "text", "text": "hi\x1b]0;evil\x07"}]}}), out.append)
-        self.assertEqual(out, ["hi]0;evil"])
+        runner.show('{"type": "x", "text": "hi\x1b]0;evil\x07 \\u001b[2J"}\n', out.append)
+        self.assertEqual(out, ['{"type": "x", "text": "hi]0;evil \\u001b[2J"}'])
+
+    def test_every_kind_of_event_is_printed_whole(self):
+        long_input = {"command": "x" * 300}
+        lines = [json.dumps(e) for e in (
+            {"type": "system", "subtype": "init", "session_id": "s"},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "hello"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "hmm"}]}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": long_input}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "content": "file body\n"}]}},
+            {"type": "result", "subtype": "success", "result": "done", "total_cost_usd": 0.5})]
+        out = []
+        shown = [runner.show(line + "\n", out.append) for line in lines]
+        self.assertEqual(out, lines)
+        self.assertEqual(shown, [{}] * 5 + [json.loads(lines[-1])])
+
+    def test_a_failing_print_does_not_lose_the_result(self):
+        def broken(text):
+            raise BrokenPipeError
+
+        line = json.dumps({"type": "result", "result": "done \u2192 ok"})
+        self.assertEqual(runner.show(line + "\n", broken), json.loads(line))
+        self.assertEqual(runner.show("not json\n", broken), {})
+
+    def test_lines_that_are_not_events_are_printed_and_ignored(self):
+        out = []
+        lines = ["[]", "5", "null", "{", '"x"', "plain words", ""]
+        self.assertEqual([runner.show(line + "\n", out.append) for line in lines], [{}] * len(lines))
+        self.assertEqual(out, lines)
+
+    def test_a_worker_run_prints_the_whole_stream_and_a_plan_does_not(self):
+        stream = [json.dumps({"type": "system", "subtype": "init"}), "not json",
+                  json.dumps({"type": "user", "message": {"content": "tool output"}}),
+                  json.dumps({"type": "result", "result": "ok", "total_cost_usd": 0.1, "session_id": "s"})]
+
+        def fake(realm, box, argv, token, web, **how):
+            return subprocess.Popen(["sh", "-c", "cat >/dev/null; printf '%s\\n' \"$0\" \"$@\"", *stream], **how)
+
+        def run(kind):
+            self.b.submit("t", "p", kind=kind)
+            job = self.b.claim("w", "dispatcher" if kind == "plan" else "worker")
+            box = self.realm.state / f"box-{kind}"
+            box.mkdir(parents=True)
+            out = io.StringIO()
+            with mock.patch.object(runner.sandbox, "popen", fake), redirect_stdout(out), \
+                    mock.patch.object(runner.sandbox.shutil, "which", lambda name: "/bin/echo"):
+                result = runner.run_claude(self.realm, job, box, self.ask, "")
+            return result, out.getvalue()
+
+        (ok, text, cost, session), printed = run("work")
+        self.assertEqual((ok, text, cost, session), (True, "ok", 0.1, "s"))
+        self.assertEqual(printed, "".join(line + "\n" for line in stream))
+        _, printed = run("plan")
+        self.assertNotIn("tool output", printed)
+        self.assertNotIn("not json", printed)
 
 
 class NoDestinationTest(FlowTest):
