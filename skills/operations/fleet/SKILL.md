@@ -35,6 +35,7 @@ Run `bin/fleet` from this folder.
 | Start the fleet (main's first step) | `fleet up REALM` |
 | Open an epic by hand (people only) | `fleet up REALM --epic NAME --workers 2 --checkers 2`; main never needs it |
 | Give the fleet a goal (no epic) | `fleet submit REALM "title" "the user's words" --repo NAME` |
+| Give a goal to one repo of a group | `fleet submit REALM ... --repo group/NAME` ([how](references/repo-groups.md)) |
 | Hear from the fleet | `fleet wait REALM`, run in the background (see Your part) |
 | See what is happening | `fleet status REALM` |
 | Read a goal's report, or one job's result | `fleet show REALM ID` |
