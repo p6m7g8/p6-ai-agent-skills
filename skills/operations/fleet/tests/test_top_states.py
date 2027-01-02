@@ -43,7 +43,9 @@ class ShownStateTest(RealmCase):
         shown = self.shown()
         self.assertEqual((shown[one]["state"], shown[two]["state"]), ("queued", "waiting"))
         self.assertEqual(shown[two]["why"], f"needs #{one}")
-        self.assertTrue(any(f"[needs #{one}]" in t and "waiting" in t for t in self.text()))
+        self.assertTrue(any(f"needs #{one}: two" in t for t in self.text()))  # under REQUESTS
+        self.child(self.b.submit("goal", "p", kind="plan"), "three", needs=[one])
+        self.assertTrue(any(f"[needs #{one}] three" in t and "waiting" in t for t in self.text()))
 
     def test_a_job_behind_one_that_failed_waits(self):
         one = self.b.submit("one", "p")

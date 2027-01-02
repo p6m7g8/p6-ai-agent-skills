@@ -118,11 +118,11 @@ def requests_of(jobs, kids, now) -> list:
         total, ended = kids.get(job["id"], (0, 0))
         if job["state"] == "running":
             how = "planning now" if job["kind"] == "plan" else "running now"
-        elif job["state"] == "queued" and job["why"].startswith("waits for its jobs") and total:
+        elif job["state"] == "underway" and total:
             how = f"waits for its {total} jobs, {ended} ended"
         else:
-            how = {"queued": job["why"] or "queued", "review": "needs you: review", "checking": "being checked",
-                   "stalled": "stalled"}[job["state"]]
+            how = {"review": "needs you: review", "checking": "being checked",
+                   "stalled": "stalled"}.get(job["state"], job["why"] or job["state"])
         out.append({"n": len(out) + 1, "id": job["id"], "created": job["created"], "how": how, "title": job["title"],
                     "state": job["state"]})
     return out
