@@ -22,6 +22,7 @@ MAX_PLAN = 12
 MAX_ROUNDS = 3  # plans for one goal; after the last one its dispatcher can only report
 MAX_HELD = 20
 MAX_REASONS = 6
+MAX_REASON = 4000 - len("checker said: ")  # a retry keeps 4000 characters
 MAX_LINE = 1_000_000
 RETIRED = "this worker was retired"
 EPIC = re.compile(r"^[a-z][a-z0-9-]{1,19}$")
@@ -59,15 +60,41 @@ def earlier(row, shown="") -> str:
     return "".join(f"\n\nEarlier, attempt {one['attempt']}: {one['text']}" for one in found)
 
 
-def history(rows) -> list:
-    """The kept reasons of jobs that continue one another, oldest first, each with its job id. No text appears twice."""
+def history(rows, every=False) -> list:
+    """The kept reasons of jobs that continue one another, oldest first, each with its job id. No text appears twice,
+    unless `every` is set: then each job's own reasons stay, so the newest one names the job it came from."""
     found, seen = [], set()
     for row in rows:
         for one in reasons_of(row):
-            if one["text"] not in seen:
+            if every or one["text"] not in seen:
                 seen.add(one["text"])
                 found.append({"job": row["id"], **one})
     return found
+
+
+def said(verdict) -> str:
+    """What a failing verdict says, as one numbered text that fits a reason. Odd types never crash and are never a
+    pass. A long list is shortened item by item, the longest first, so every defect is still named."""
+    def texts(value):
+        value = value if isinstance(value, (list, tuple)) else [value]
+        return [" ".join(str(one).split()) for one in value if one is not None and str(one).strip()]
+
+    items = texts(verdict.get("reasons")) or texts(verdict.get("reason")) or ["no reason given"]
+    if len(items) == 1:
+        return items[0][:MAX_REASON]
+    fixed, keep = 30, 0  # every item is named; only if even 4 characters each cannot fit are the last ones left out
+    while keep < len(items) and fixed + 4 + len(f"\n{keep + 1}. ") <= MAX_REASON:
+        fixed, keep = fixed + 4 + len(f"\n{keep + 1}. "), keep + 1
+    hidden, items = len(items) - keep, items[:keep]
+    room = MAX_REASON - sum(len(f"\n{n}. ") for n in range(1, len(items) + 1)) - (30 if hidden > 0 else 0)
+    share, left = room, len(items)
+    for size in sorted(len(one) for one in items):  # short items keep all; the others divide what remains
+        share = max(room // left, 4)
+        if size > share:
+            break
+        room, left = room - size, left - 1
+    lines = [f"{n}. {one if len(one) <= share else one[:share - 3] + '...'}" for n, one in enumerate(items, 1)]
+    return "\n".join(lines + ([f"(and {hidden} more not shown)"] if hidden > 0 else []))
 
 
 def check_epic(name):
@@ -118,10 +145,10 @@ class Broker(Gate):
             found.append(at)
         return found
 
-    def history(self, job_id):
+    def history(self, job_id, every=False):
         """Every kept reason of a job and of the jobs it continues, oldest first."""
         job = self.job(job_id)
-        return history([*reversed(self._chain(job)), job])
+        return history([*reversed(self._chain(job)), job], every is True)
 
     def _may_continue(self, goal, step, at, steps):
         """A planned job may continue one failed work job of this goal, and only the newest way to continue it."""
@@ -428,7 +455,7 @@ class Broker(Gate):
             self._set(parent["id"], "done", "passed its check")
             self._ask_writes(parent)
         else:
-            self._retry(parent, "checker said: " + str(verdict.get("reason", "no reason given")))
+            self._retry(parent, "checker said: " + said(verdict))
 
     def _plan(self, job, result):
         """A dispatcher ends each round with more jobs, which bring the goal back to it, or with its final report."""
@@ -511,6 +538,12 @@ class Broker(Gate):
                 raise Refused(f"job {job_id} may have written something; submit a new job instead")
             if job["kind"] == "check":
                 raise Refused(f"retry job {job['parent']}, the work this check is for")
+            last = self.db.execute("SELECT id, state FROM jobs WHERE parent = ? AND kind = 'check' ORDER BY id DESC",
+                                   (job_id,)).fetchone()
+            if job["kind"] == "work" and job["state"] == "review" and last and last["state"] == "failed":
+                self._set(last["id"], "queued", "queued again by a person; the work itself was fine")
+                self._set(job_id, "checking", "waiting for a checker")
+                return
             self._set(job_id, "queued", "queued again by a person")
 
     def cancel(self, job_id):

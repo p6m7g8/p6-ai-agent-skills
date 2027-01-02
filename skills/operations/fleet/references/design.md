@@ -17,7 +17,9 @@ iTerm windows                             no window
 ## Job states
 
 `queued`, `running`, `checking`, then `done`, `failed`, `cancelled`, or `review`. `review` means a person must look:
-the check never finished, or the job may have written something and must not simply run again.
+the check never finished, or the job may have written something and must not simply run again. `fleet retry` of a
+`work` job in `review` whose newest check ended `failed` (and that wrote nothing) queues only that check and puts the
+work back to `checking`; the check gets `MAX_ATTEMPTS` more attempts, and the work is not redone.
 
 These are the stored states. `fleet top` and `fleet status` split a stored `queued` in three, for display only:
 `queued` is work that could run now but has no free worker, `underway` is a goal whose planned jobs are still open,
@@ -220,6 +222,15 @@ The prompt then says the folder holds earlier work, which may be unfinished, so 
 keeps the reasons of earlier attempts in the ledger's `reasons` column (each up to 4000 characters, no repeats, at most
 6; over that, the oldest runner reason goes first, and the oldest checker reason only when no runner one is left).
 The prompt lists them oldest first, and `fleet show` and `outcomes` add them to a failed job's report.
+
+A checker goes through the whole job and replies `{"verdict": "fail", "reasons": [...]}`, most serious first (the old
+`reason` string still works; a fail with neither is `no reason given`). `broker.said` makes one numbered text, and a
+list too long for 4000 characters is shortened item by item, the longest first, so each defect stays named (only a
+list too long for 4 characters each loses its last items). When checker reasons exist for the job or the jobs it
+continues, the check prompt lists them (never a runner's) as data, and says to confirm them, study what changed, then
+judge everything afresh. The version the newest one was about (read with `every`, so a repeated text still names its
+newest job) goes to `box/before` without `.git` and `.needs`: from its sealed bundle if it has one (`check_out`), else
+through `handover.restore`. If that fails there is no `before`, and the prompt does not mention it.
 
 `tests/test_escape.py` tries to get through each one. If a new runtime version changes its profile, the fleet refuses
 to start until the added denials are checked again.

@@ -169,6 +169,11 @@ class ContinueTest(flow.FlowTest):
                  "reasons": '[{"attempt": 1, "text": "other", "by": "checker"}]'}]
         self.assertEqual([(one["job"], one["text"]) for one in broker.history(rows)], [(2, "same"), (3, "other")])
 
+    def test_every_keeps_a_repeated_reason_with_its_newest_job(self):
+        rows = [{"id": 2, "attempt": 3, "feedback": "same", "reasons": "[]"},
+                {"id": 3, "attempt": 3, "feedback": "same", "reasons": "[]"}]
+        self.assertEqual([one["job"] for one in broker.history(rows, every=True)], [2, 3])
+
     def test_an_old_ledger_gains_the_column(self):
         self.b.db.close()
         db = sqlite3.connect(self.realm.db, isolation_level=None)
