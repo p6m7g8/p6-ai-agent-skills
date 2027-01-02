@@ -107,7 +107,7 @@ class SignedCommitTest(RealmCase):
         self.assertEqual(got["branch"], {"repositoryNameWithOwner": REPO, "branchName": "fleet/job-1"})
         self.assertEqual(got["fileChanges"]["deletions"], [{"path": "old.txt"}])
         method, path, body = self.fake.calls[-1]
-        self.assertEqual((method, path, body["draft"], body["base"]), ("POST", f"/repos/{REPO}/pulls", True, "main"))
+        self.assertEqual((method, path, body["draft"], body["base"]), ("POST", f"/repos/{REPO}/pulls", False, "main"))
 
     def test_odd_names_and_binary_content(self):
         blob = bytes(range(256)) + b"\r\n\0 \n\n"

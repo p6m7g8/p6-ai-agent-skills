@@ -121,7 +121,7 @@ class SlackTest(RealmCase):
         messages = slack_dm.question(row(), "alpha")
         limits(self, messages[0])
         blocks = messages[0]["blocks"]
-        self.assertEqual((len(messages), blocks[0]["text"]["text"]), (1, "D3: draft pull request"))
+        self.assertEqual((len(messages), blocks[0]["text"]["text"]), (1, "D3: pull request"))
         self.assertEqual([b["type"] for b in blocks][-1], "actions")
         text = strings(blocks)
         for want in ("Title", "Repo", "Branch", "Commit", "Body", "Changed files", "o/r", "fleet/job-5", "a" * 40,

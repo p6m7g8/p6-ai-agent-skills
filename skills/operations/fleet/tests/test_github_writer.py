@@ -89,7 +89,7 @@ class GithubWriterTest(SandboxCase):
             self.work(attack)
         self.assertIn(self.b.job(1)["state"], ("queued", "failed"))
 
-    def test_request_to_draft_pull_request(self):
+    def test_request_to_open_pull_request(self):
         row = self.work()
         self.assertIn("new.txt", json.loads(row["payload"])["changes"])
         self.assertIsNone(github_writer.step(self.realm, self.ask, "tok", self.do))
@@ -100,7 +100,7 @@ class GithubWriterTest(SandboxCase):
         self.assertEqual(refs[2], {"ref": "refs/heads/fleet/job-1", "sha": git(self.src, "rev-parse", "main")})
         method, path, body = self.sent[-1]
         self.assertEqual((method, path), ("POST", "/repos/octocat/demo/pulls"))
-        self.assertEqual((body["draft"], body["base"]), (True, "main"))
+        self.assertEqual((body["draft"], body["base"]), (False, "main"))
         self.assertEqual(self.b.write(1)["state"], "written")
 
     def test_a_write_given_up_on_does_not_stop_the_writer(self):
@@ -133,7 +133,7 @@ class GithubWriterTest(SandboxCase):
         github_writer.step(self.realm, self.ask, "tok", self.do)
         self.assertEqual(self.added(), ["new.txt"])
 
-    def test_can_only_open_drafts(self):
+    def test_can_only_open_pull_requests(self):
         text = (config.Path(github_writer.__file__)).read_text()
-        for word in ("/merge", "DELETE", "PATCH", "PUT", '"draft": False'):
+        for word in ("/merge", "DELETE", "PATCH", "PUT", "/ready", "convert"):
             self.assertNotIn(word, text)

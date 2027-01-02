@@ -47,7 +47,7 @@ def plain(text):
 ATOM, BLOCK, TEXT, BLOCKS, MAX_PARTS = 2400, 2900, 7300, 46, 6
 LABELS = {"title": "Title", "repo": "Repo", "branch": "Branch", "head": "Commit", "body": "Body",
           "changes": "Changed files"}
-KINDS = {"github.draft_pr": "draft pull request"}
+KINDS = {"github.draft_pr": "pull request"}
 HEADING = re.compile(r"^ {0,3}#{1,6} +(\S.*)$")
 FENCE = re.compile(r"^ {0,3}`{3,}([\w+.#-]*)\s*$")
 HASH = re.compile("^[0-9a-f]{40}$")
