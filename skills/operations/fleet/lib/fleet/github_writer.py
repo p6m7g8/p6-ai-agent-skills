@@ -45,13 +45,23 @@ def draft_pr(realm, row, token, send=request, url=None):
     return made["html_url"]
 
 
-def step(realm, ask, token, do=draft_pr):
+def step(realm, ask, token=None, do=draft_pr):
+    """A token given here is used as it is. Without one, each write picks its own by the owner of the repo."""
     row = ask("claim_write", group="github", wait=30)
     if row is None:
         return None
     try:
-        ok, result = True, do(realm, row, token)
-    except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
+        plain = None
+        if token is None:
+            token, plain = token_for(realm, row)
+        try:
+            ok, result = True, do(realm, row, token)
+        except OSError as exc:
+            if plain and str(exc).startswith(("GitHub said 403", "GitHub said 404")):
+                raise OSError(f"{exc}; if the plain github token is for another owner, run: fleet login "
+                              f"{realm.name} github --owner {plain}") from None
+            raise
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError, secret.SandboxError) as exc:
         ok, result = False, f"{type(exc).__name__}: {exc}"
     try:
         ask("finish_write", write_id=row["id"], ok=ok, result=result)
@@ -60,13 +70,26 @@ def step(realm, ask, token, do=draft_pr):
     return result
 
 
+def token_for(realm, row):
+    """(token, owner): the owner's own token if there is one, else the plain one with the owner named. Read now."""
+    owner = json.loads(row["payload"])["repo"].split("/")[0].lower()
+    try:
+        return secret.read(realm, f"github-{owner}"), None
+    except secret.SandboxError:
+        pass
+    try:
+        return secret.read(realm, "github"), owner
+    except secret.SandboxError:
+        raise secret.SandboxError(f"no GitHub token for {owner}; run: fleet login {realm.name} github --owner {owner}"
+                                  ) from None
+
+
 def loop(realm):
     """Ends when the broker does."""
-    token = secret.read(realm, "github")
     misses = 0
     while misses < 5:
         try:
-            step(realm, lambda op, **args: broker.call(realm.socket, op, **args), token)
+            step(realm, lambda op, **args: broker.call(realm.socket, op, **args))
             misses = 0
         except OSError:
             misses += 1

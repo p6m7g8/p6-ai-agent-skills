@@ -38,3 +38,18 @@ def have(realm, what) -> bool:
         return bool(read(realm, what))
     except SandboxError:
         return False
+
+
+def owner_help(owner) -> str:
+    return (f"Paste a fine-grained GitHub token whose resource owner is {owner}, with Contents and Pull requests set"
+            " to read and write and nothing else (GitHub adds Metadata read by itself). It is not shown.")
+
+
+def owners(realm) -> list:
+    """The lower case owners the realm's github entries name (`owner/name` or `owner/*`)."""
+    return sorted({slug.split("/")[0].lower() for slug in realm.github.values()})
+
+
+def have_github(realm) -> bool:
+    """A plain GitHub token, or one for any owner the realm names."""
+    return any(have(realm, what) for what in ["github"] + [f"github-{owner}" for owner in owners(realm)])
