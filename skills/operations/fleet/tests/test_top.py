@@ -82,7 +82,7 @@ class TopTest(RealmCase):
         snap = top.snapshot(self.realm)
         self.assertEqual({j["id"]: j["why"] for j in snap["jobs"]}, {1: "no worker running", 2: "needs #1"})
         text = "\n".join(t for _, t in top.render(self.realm, snap, 120)[0])
-        self.assertIn("[no worker running] first", text)
+        self.assertIn("no worker running: first", text)
         b.hello("worker1", "worker", 1, epic="other")
         self.assertEqual(top.snapshot(self.realm, is_alive=lambda pid: True)["jobs"][1]["why"], "no worker running")
 
@@ -110,7 +110,7 @@ class TopTest(RealmCase):
 
     def test_selection_is_right_with_no_jobs_and_with_many(self):
         snap = {"now": time.time(), "jobs": [], "workers": [], "spent": 0, "done": 0, "writes": [], "rows": [],
-                "helpers": []}
+                "helpers": [], "requests": []}
         self.assertEqual(top.render(self.realm, snap, 80)[1], [])
         lines = list(range(10))
         self.assertEqual(top.scroll(lines, 3, None, 12), (lines, None))
@@ -145,6 +145,7 @@ class TopTest(RealmCase):
         self.addCleanup(b.db.close)
         for n in range(12):
             b.submit(f"job{n} " + "long name " * 12, "p")
+        b.db.execute("UPDATE jobs SET parent = 999")  # planned jobs, not requests
         snap = top.snapshot(self.realm)
         lines, jobs, first = top.render(self.realm, snap, 88, height=20)
         self.assertEqual(len(jobs), 12)

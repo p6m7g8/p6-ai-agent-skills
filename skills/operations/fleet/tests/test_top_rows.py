@@ -45,7 +45,7 @@ class RowsTest(RealmCase):
         self.windows(*names)  # opened a moment ago: no hello yet is not a crash
         self.assertEqual(self.states(lambda pid: pid != 12)[1]["worker3"], "starting")
         text = self.text(snap)
-        self.assertEqual(text.count("busy job"), 1)  # a running job is on its window row only
+        self.assertEqual(len([t for t in text.split("\n") if "busy job" in t and "worker1" in t]), 1)
         for name in names:
             self.assertEqual(sum(f" {name} " in f"{t} " for t in text.split("\n")[1:]), 1, name)
         self.assertRegex(text, r"(?m)^ X +lost .* checker1")

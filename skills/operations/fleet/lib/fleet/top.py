@@ -21,6 +21,7 @@ SHOWN = {"never": "not started", "up": "running", "child": ""}  # a state word t
 TROUBLE = ("lost", "dead", "stalled")
 NOTES = {"dead": "ended without a clean stop; see its log", "unknown": "started before this version; restart it"}
 STATE_W = 11
+ETA_RUNS, ETA_MIN, ETA_CACHE, ETA_MAX = 20, 3, 60, 6 * 3600
 NAME_W = 13
 
 
@@ -74,7 +75,60 @@ def helper_state(realm, name, is_alive=alive) -> str:
     return "unknown"  # an empty file: a helper from before this was written
 
 
-def snapshot(realm, now=None, is_alive=alive) -> dict:
+def typical(db, kind, model):
+    """The median run time in seconds of the last ETA_RUNS done jobs of this kind and model, or None if fewer than
+    ETA_MIN runs are known. A run is timed from the last `started by` event to the job's next event, so the wait for
+    a claim, and for a checker, is not in it; a job that failed or was lost has a later start and is not done."""
+    ids = [r[0] for r in db.execute("SELECT id FROM jobs WHERE state = 'done' AND kind = ? AND model = ?"
+                                    " ORDER BY id DESC LIMIT ?", (kind, model, ETA_RUNS))]
+    if len(ids) < ETA_MIN:
+        return None
+    seen = {}
+    for job, ts, text in db.execute(f"SELECT job, ts, text FROM events WHERE job IN ({','.join('?' * len(ids))})"
+                                    " ORDER BY job, ts, rowid", ids):
+        seen.setdefault(job, []).append((ts, str(text)))
+    runs = []
+    for events in seen.values():
+        at = max((i for i, (_, text) in enumerate(events) if text.startswith("started by ")), default=None)
+        if at is not None and at + 1 < len(events) and 0 < events[at + 1][0] - events[at][0] < ETA_MAX:
+            runs.append(events[at + 1][0] - events[at][0])
+    runs.sort()
+    return None if len(runs) < ETA_MIN else (runs[len(runs) // 2] + runs[(len(runs) - 1) // 2]) / 2
+
+
+def eta_of(job, now) -> str:
+    """`~4m` left, or `late` when the run has gone past the usual time, or nothing if there is no basis."""
+    usual = job.get("usual")
+    if not usual or job["state"] != "running" or not job["started"]:
+        return ""
+    left = usual - (now - job["started"])
+    if left <= 0:
+        return "late"
+    return f"~{max(1, round(left / 60))}m" if left < 5400 else f"~{left / 3600:.1f}h"
+
+
+def requests_of(jobs, kids, now) -> list:
+    """The goals the user gave that have not ended, oldest first: a plan, or a job given directly with no parent. An
+    item from outside that is still held is not one of them. Review stays, as it waits for a person."""
+    out = []
+    for job in sorted(jobs, key=lambda j: j["id"]):
+        goal = job["kind"] == "plan" or job["parent"] is None and job["kind"] in ("work", "research")
+        if not goal or job["state"] in ("done", "failed", "cancelled", "held"):
+            continue
+        total, ended = kids.get(job["id"], (0, 0))
+        if job["state"] == "running":
+            how = "planning now" if job["kind"] == "plan" else "running now"
+        elif job["state"] == "queued" and job["why"].startswith("waits for its jobs") and total:
+            how = f"waits for its {total} jobs, {ended} ended"
+        else:
+            how = {"queued": job["why"] or "queued", "review": "needs you: review", "checking": "being checked",
+                   "stalled": "stalled"}[job["state"]]
+        out.append({"n": len(out) + 1, "id": job["id"], "created": job["created"], "how": how, "title": job["title"],
+                    "state": job["state"]})
+    return out
+
+
+def snapshot(realm, now=None, is_alive=alive, cache=None) -> dict:
     """The ledger as the view needs it, with one row for each window and each helper. A dead worker stays listed, as
     `lost`, only if its window is still open or it holds a job."""
     now = now or time.time()
@@ -92,6 +146,17 @@ def snapshot(realm, now=None, is_alive=alive) -> dict:
         for job in jobs:
             job["why"] = ledger.waiting_for(db, job, realm.day_budget_usd) if job["state"] == "queued" else ""
             job["state"] = ledger.shown_state(db, job, job["why"])
+        goals = [j["id"] for j in jobs if j["kind"] == "plan"]
+        kids = {r[0]: (r[1], r[2] or 0) for r in db.execute(
+            f"SELECT parent, COUNT(*), SUM(state IN ('done', 'failed', 'cancelled', 'review')) FROM jobs"
+            f" WHERE parent IN ({','.join('?' * len(goals))}) GROUP BY parent", goals)}
+        cache = {} if cache is None else cache
+        for job in jobs:
+            if job["state"] == "running":  # cached, as the query reads a lot of the events table
+                key = (str(realm.db), job["kind"], job["model"])
+                if key not in cache or now - cache[key][0] > ETA_CACHE:
+                    cache[key] = (now, typical(db, job["kind"], job["model"]))
+                job["usual"] = cache[key][1]
     finally:
         db.close()
     up = {w["name"]: is_alive(w["pid"]) for w in workers}
@@ -116,7 +181,8 @@ def snapshot(realm, now=None, is_alive=alive) -> dict:
             job.update(activity.read(path, now, job["attempt"]) or {"now": "", "tasks": []})
     helpers = [{"name": n, "state": helper_state(realm, n, is_alive)} for n in wanted(realm)]
     return {"now": now, "jobs": jobs, "workers": workers, "spent": spent, "done": done, "writes": writes,
-            "rows": window_rows(realm, opened, workers, busy, now), "helpers": helpers}
+            "rows": window_rows(realm, opened, workers, busy, now), "helpers": helpers,
+            "requests": requests_of(jobs, kids, now)}
 
 
 def window_rows(realm, opened, workers, busy, now) -> list:
@@ -181,10 +247,12 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
 
     rows = order_rows(snap["rows"], by)
     on_window = {r["job"]["id"] for r in rows if r["job"]}
-    jobs = [j for j in rank(snap["jobs"], by) if j["id"] not in on_window and not (
+    asked = {q["id"] for q in snap["requests"]}  # listed under REQUESTS, so not again under JOBS
+    jobs = [j for j in rank(snap["jobs"], by) if j["id"] not in on_window | asked and not (
         j["state"] in ("done", "cancelled") or not status and gone(j, now))]
     count = {}
-    for job in [r["job"] for r in rows if r["job"]] + jobs:
+    for job in {j["id"]: j for j in [r["job"] for r in rows if r["job"]] + jobs + [
+            j for j in snap["jobs"] if j["id"] in asked]}.values():
         count[job["state"]] = count.get(job["state"], 0) + 1
     stamp = time.strftime("%a %b %-d %-I:%M:%S %p %Z", time.localtime(now))
     done, budget = snap["done"], realm.day_budget_usd
@@ -200,6 +268,12 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
         need = "needs your yes" if write["state"] == "asked" else "check by hand: may have happened"
         add("bad", f" {'▶' if fancy else '>'} D{write['id']} {write['action']} for #{write['job']} {need}"
                    f"   fleet decide {realm.name} {write['id']}")
+    if snap["requests"]:
+        lines.append(("rule" if fancy else "title", look.rule("REQUESTS  oldest first", width, fancy)))
+    for ask in snap["requests"]:
+        bad = "bad" if ask["state"] in ("review", "stalled") else ""
+        add(bad, f" {ask['n']:>2}. #{ask['id']:<4} {look.ago(now - ask['created']):>8}  {clean(ask['how'])}: "
+                 f"{clean(ask['title'])}", " " * 8)
     if fancy:
         lines.append(("rule", look.rule("WINDOWS", width, fancy)))
     wide, eta = width >= 100, width >= 80
@@ -214,7 +288,7 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
     room = size - plen
     nw = min(max(map(len, said)), max(12, room * 2 // 5)) if said and room >= 36 else 0  # the NOW column
 
-    def entry(state, name, job=None, note="", since=None, select=None, now_text=""):
+    def entry(state, name, job=None, note="", since=None, select=None, now_text="", left=""):
         """One table row: its state word, its name, and what it holds. A job may also come without a window."""
         job = job or {}
         why = f"[{clean(job['why'])}] " if job.get("why") else ""
@@ -226,7 +300,7 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
         attempt = f" {job['attempt']:>3}" if wide and job else " " * 4 * wide
         head = f" {mark(state)} {ident} "
         prefix = (f"{head}{SHOWN.get(state, state):<{STATE_W}} {since}{attempt} {cost}  "
-                  + " " * 7 * eta + f"{fit(clean(name), NAME_W)} ")
+                  + f"{left:<7}" * eta + f"{fit(clean(name), NAME_W)} ")
         text = f"{why}{epic}{clean(job['title']) if job else note}"
         style = f"job:{state}:{len(head)}:{len(prefix)}:{len(why)}:{len(epic)}:{bad}"
         start, cut = len(lines), size - nw - 1 if nw else size
@@ -240,7 +314,8 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
     for row in rows:
         job = row["job"]
         since = job["started"] if job and row["state"] in ("running", "stalled") else None
-        entry(row["state"], row["name"], job, since=since, select=row, now_text=job.get("now", "") if job else "")
+        entry(row["state"], row["name"], job, since=since, select=row, now_text=job.get("now", "") if job else "",
+              left=eta_of(job, now) if job and not status else "")
         for task in (job or {}).get("tasks", ()) if not status and row["state"] == "running" else ():
             entry("child", "", note=f"  |_ {task['text']}", now_text=task["now"])
     for helper in snap["helpers"]:
@@ -304,12 +379,12 @@ def _screen(screen, realm, windows, every):
     except curses.error:
         pass
     attrs, fancy = look.styles(curses), look.can_unicode()
-    sorts, by, at, snap, taken, tick = ["need", "cost", "new"], "need", 0, None, 0, 0
+    sorts, by, at, snap, taken, tick, cache = ["need", "cost", "new"], "need", 0, None, 0, 0, {}
     screen.timeout(250)
     while True:
         height, width = screen.getmaxyx()
         if snap is None or time.time() - taken >= every:
-            snap, taken = snapshot(realm), time.time()
+            snap, taken = snapshot(realm, cache=cache), time.time()
         lines, items, first = render(realm, dict(snap, now=time.time()), width, by, fancy, tick, height)
         at = max(0, min(at, len(items) - 1)) if items else -1
         lines, rows = scroll(lines, first, items[at][1:3] if items else None, height)

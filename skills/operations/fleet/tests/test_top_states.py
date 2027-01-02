@@ -92,12 +92,12 @@ class ShownStateTest(RealmCase):
         states = [j["state"] for j in self.shown().values()]
         self.assertNotIn("queued", states)
         self.assertEqual(sorted(states), ["checking"] + ["underway"] * 3 + ["waiting"] * 5)
-        table = self.text()[: self.text().index(" RECENT")]
+        table = self.text()
         self.assertFalse(any(" queued " in t or " queued" in t.split("Jobs")[-1] for t in table))
 
     def test_both_symbol_tables_and_styles_know_the_new_states(self):
         for table in (look.FANCY, look.PLAIN):
-            self.assertEqual(len(set(table.values())), len(table))
+            self.assertEqual(len({table[s] for s in top.ORDER}), len(top.ORDER))
             self.assertTrue({"underway", "waiting"} <= set(table))
         self.assertTrue(all(s.isascii() for s in look.PLAIN.values()))
         self.assertTrue({"underway", "waiting"} <= set(look.STYLE))

@@ -36,6 +36,15 @@ after it failed, decided when the screen is drawn; `review` and `held` stay. `fl
 `status`) prints the same view with every failed job, plus the finished jobs, and is the only one main reads.
 Live content fills the window and the help bar is on its last line. Long names wrap, never cut.
 
+REQUESTS lists the user's goals that have not ended, oldest first (by id), numbered, with when each came, its state
+(`planning now`, `waits for its N jobs, K ended`, `queued` or why it waits, `needs you: review`) and its title. A goal
+is a `plan` job, or a job given directly with no parent; an item from outside that is still `held` is not one, and stays
+under JOBS. A goal listed there is not repeated under JOBS. A running job shows an ETA: the median of the run times
+of the last 20 done jobs of the same kind and model, at least 3 of them, else nothing. A run is timed from its last
+`started by` event to the next event of that job, so the wait for a claim and for a checker is not in it, and failed or
+lost runs (which are followed by a later start) are not. It shows as `~4m` left, and `late` when the run has passed the
+usual time, never zero or a negative. The median is read at most once a minute.
+
 A helper writes its pid into its own `NAME.lock` after it holds the lock, and `stopped` on a clean end (the broker does
 the same in `serve`). A copy that loses the lock does not touch the file. Top reads the file and asks whether the pid
 lives; it never takes the lock, as a helper that starts at that moment would see it held and exit. Empty file: a helper

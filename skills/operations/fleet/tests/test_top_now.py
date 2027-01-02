@@ -176,7 +176,7 @@ class ScreenTest(RealmCase):
     def test_now_sits_right_of_job_and_children_are_nested_under_their_row(self):
         self.put({"now": "Bash pytest -q", "tasks": [{"text": "scan the repo", "now": "Read a.py"}]})
         snap, lines = self.draw()
-        row = next(i for i, t in enumerate(lines) if "build the thing" in t)
+        row = next(i for i, t in enumerate(lines) if "worker1" in t)
         self.assertIn("Bash pytest -q", lines[row])
         self.assertLess(lines[row].index("build"), lines[row].index("Bash pytest"))
         self.assertRegex(lines[row + 1], r"^ +  \|_ scan the repo +Read a\.py$")
