@@ -70,7 +70,8 @@ class ModelAndEpicTest(ColumnsCase):
         self.assertEqual(run.index(EPIC), head.index("EPIC"))
         self.assertRegex(run[head.index("JOB"):], r"^[|+`\- ]*build it")  # the tree branch, if any, is inside JOB
         self.assertEqual(run.index("Bash pytest"), head.index("NOW"))
-        self.assertGreaterEqual(head.index("NOW") - head.index("JOB"), 30)
+        self.assertLess(head.index("EPIC"), head.index("NOW"))
+        self.assertLess(head.index("NOW"), head.index("JOB"))  # NOW is left of JOB, which is last
         self.assertNotIn(f"{EPIC}.worker1", run)  # the epic is in its column, not in the name or before the title
         self.assertEqual(idle.index("opus-5-6/default"), head.index("MODEL"))
         self.assertEqual(idle.index("central"), head.index("EPIC"))
@@ -139,7 +140,8 @@ class ModelAndEpicTest(ColumnsCase):
         _, lines, _, _ = self.draw(150)
         sub = next(t for t in lines if "|_ scan" in t)
         head = next(t for t in lines if "WORKER" in t)
-        self.assertEqual(sub[head.index("MODEL"):head.index("JOB")].strip(), "")
+        self.assertEqual(sub[head.index("MODEL"):head.index("NOW")].strip(), "")
+        self.assertEqual(sub[head.index("NOW"):head.index("JOB")].strip(), "Read a.py")
         self.assertNotIn("central", sub)
 
 

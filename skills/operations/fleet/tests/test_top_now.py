@@ -1,6 +1,7 @@
 """The NOW column and the nested rows of `fleet top`, and the activity file behind them."""
 import json
 import os
+import re
 import stat
 import time
 from unittest import mock
@@ -174,13 +175,13 @@ class ScreenTest(RealmCase):
         snap = top.snapshot(self.realm, is_alive=lambda pid: True)
         return snap, [t for _, t in top.render(self.realm, snap, width, **kw)[0]]
 
-    def test_now_sits_right_of_job_and_children_are_nested_under_their_row(self):
+    def test_now_sits_left_of_job_and_children_are_nested_under_their_row(self):
         self.put({"now": "Bash pytest -q", "tasks": [{"text": "scan the repo", "now": "Read a.py"}]})
         snap, lines = self.draw()
         row = next(i for i, t in enumerate(lines) if "worker1" in t)
         self.assertIn("Bash pytest -q", lines[row])
-        self.assertLess(lines[row].index("build"), lines[row].index("Bash pytest"))
-        self.assertRegex(lines[row + 1], r"^ +(\| +)*  \|_ scan the repo +Read a\.py$")  # under its row
+        self.assertLess(lines[row].index("Bash pytest"), lines[row].index("build"))
+        self.assertRegex(lines[row + 1], r"^ +Read a\.py +(\| +)*  \|_ scan the repo$")  # under its row
         self.assertIn("NOW", "\n".join(lines))
         for fancy in (False, True):  # the same ASCII marker in both modes
             shown = top.render(self.realm, snap, 150, fancy=fancy)[0]
@@ -235,3 +236,107 @@ class ScreenTest(RealmCase):
         self.b.db.execute("UPDATE jobs SET kind = 'plan'")
         self.put({"now": "Read the goal"})
         self.assertIn("Read the goal", "\n".join(self.draw()[1]))
+
+
+class NowPlaceTest(ScreenTest):
+    """NOW sits between EPIC and JOB; JOB is the last column and runs to the right edge."""
+    TEXT = "Bash 日本語😀 pytest -q --long"
+
+    def setUp(self):
+        super().setUp()
+        self.b.hello("worker2", "worker", 2)
+        self.b.submit("建築 " + " ".join(f"queued{n}" for n in range(1, 40)) + " 😀 end", "p")
+        self.put({"now": self.TEXT, "tasks": [{"text": "scan 日本語", "now": "Read 😀 a.py"}]})
+
+    def shown(self, width, fancy):
+        return top.render(self.realm, top.snapshot(self.realm, is_alive=lambda pid: True), width, fancy=fancy)[0]
+
+    def test_job_keeps_its_room_and_every_line_fits_from_narrow_to_wide(self):
+        for fancy in (False, True):
+            for width in range(40, 221, 5):
+                lines = [t for _, t in self.shown(width, fancy)]
+                self.assertTrue(all(look.width(t) <= width - 1 for t in lines), (width, fancy))
+                head = next(t for t in lines if "STATE" in t)
+                if "NOW" not in head:  # it gives way before JOB
+                    self.assertNotIn("pytest", "\n".join(lines))
+                    continue
+                now, job = look.width(head[:head.index("NOW")]), look.width(head[:head.index("JOB")])
+                self.assertLess(now, job)
+                self.assertTrue(head.endswith("JOB"))
+                self.assertGreaterEqual(width - 1 - job, top.JOB_MIN)
+                size = width - 1  # NOW is as wide as its longest text, unless JOB_MIN or its 2/5 cap say less
+                want = min(len(self.TEXT), size - now - top.JOB_MIN - 1, max(12, (size - now) * 2 // 5))
+                self.assertEqual(job, now + want + 1, (width, fancy))  # so JOB gets what it got with NOW at the end
+                title = [t for t in lines if re.search(r"queued\d", t)]
+                self.assertGreater(len(title), 1)
+                self.assertGreaterEqual(max(map(look.width, title)), width - 9, (width, fancy))  # up to the edge
+                for t in title:  # the first line and the wrapped ones keep to JOB
+                    self.assertGreaterEqual(look.width(t[:re.search(r"queued\d", t).start()]), job, (width, fancy, t))
+
+    def cut(self, text, cells):  # the index in text where `cells` cells have gone by
+        return next(i for i in range(len(text) + 1) if look.width(text[:i]) == cells)
+
+    def test_job_keeps_the_width_it_had_for_any_now_text_and_stands_under_its_header(self):
+        for text in ("a", "ls", "\U0001F600", "Bash pytest -q --long text that goes on and on"):
+            for fancy in (False, True):
+                for width in (100, 120, 134, 140, 150, 170, 180, 200, 224):
+                    self.put({"now": "", "tasks": []})  # no NOW text: the cells left of NOW are those left of JOB
+                    bare = next(t for _, t in self.shown(width, fancy) if "STATE" in t)
+                    left = look.width(bare[:bare.index("JOB")])
+                    self.put({"now": text, "tasks": []})
+                    lines = [t for _, t in self.shown(width, fancy)]
+                    head = next(t for t in lines if "STATE" in t)
+                    size, room = width - 1, width - 1 - left - top.JOB_MIN - 1
+                    old = min(len(text), room, max(12, (size - left) * 2 // 5)) if room >= 12 else 0
+                    start, where = left + old + (old > 0), (text, width, fancy, old)
+                    self.assertTrue(head.endswith("JOB"), where)
+                    self.assertEqual(look.width(head[:-3]), start, where)
+                    if old:  # the word NOW is cut or padded to the cells of the column
+                        self.assertEqual(head[self.cut(head, left):][:old + 1], "NOW"[:old].ljust(old) + " ", where)
+                    else:
+                        self.assertNotIn("NOW", head, where)
+                    row = next(t for t in lines if "worker1" in t)
+                    at = self.cut(row, start)
+                    self.assertEqual((row[at - 1], row[at].strip()[:1] > ""), (" ", True), (*where, row))
+                    for t in lines:  # the wrapped lines of a long title keep to JOB as well
+                        if re.search(r"queued\d", t):
+                            self.assertGreaterEqual(look.width(t[:re.search(r"queued\d", t).start()]), start, where)
+
+    def test_rows_align_under_the_header_and_an_idle_window_keeps_the_cells(self):
+        for fancy in (False, True):
+            lines = [t for _, t in self.shown(150, fancy)]
+            head = next(t for t in lines if "WORKER" in t)
+            for word in ("Bash 日本語😀", "Read 😀 a.py"):
+                line = next(t for t in lines if word in t)
+                self.assertEqual(look.width(line[:line.index(word)]), look.width(head[:head.index("NOW")]))
+            idle = next(t for t in lines if "worker2" in t)
+            self.assertEqual(look.width(idle[:idle.index("worker2")]), look.width(head[:head.index("WORKER")]))
+            self.assertNotIn("pytest", idle)
+            self.assertEqual(idle[head.index("NOW"):head.index("JOB")].strip(), "")
+
+    def test_colors_cover_the_right_cells_with_and_without_now_text(self):
+        for fancy in (False, True):
+            rows = [(s, t) for s, t in self.shown(150, fancy) if s.startswith("job:")]
+            self.assertGreaterEqual(len(rows), 3)
+            for style, text in rows:
+                parts = look.spans(style, text)
+                self.assertEqual("".join(t for _, t in parts), text)
+                info = [t for s, t in parts if s == "info"]
+                if "Bash 日本語" in text or "Read 😀" in text:
+                    self.assertEqual(len(info), 1)
+                    self.assertTrue(self.TEXT.startswith(info[0]) or "Read 😀 a.py".startswith(info[0]), info)
+                else:
+                    self.assertEqual(info, [])
+                if "build the thing" in text and "|_" not in text:
+                    name = parts[-1][1]
+                    self.assertTrue(name.startswith("build the thing"), parts)  # JOB text is after the epic
+                    self.assertEqual(parts[0][1].strip(), text.split()[0])  # the state symbol
+                    self.assertIn("running", "".join(t for s, t in parts if s in ("good",)))
+                if "建築" in text:
+                    self.assertTrue(parts[-1][1].startswith("建築"), parts)
+
+    def test_status_has_no_now_column(self):
+        snap = top.snapshot(self.realm, is_alive=lambda pid: True)
+        lines = [t for _, t in top.render(self.realm, snap, 150, status=True)[0]]
+        self.assertNotIn("NOW", "\n".join(lines))
+        self.assertNotIn("Bash", "\n".join(lines))

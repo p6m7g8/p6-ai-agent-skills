@@ -454,8 +454,7 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
     tries = f" {'TRY':>3}" if wide else ""
     both = f"{'MODEL':<{mw}} {'EPIC':<{ew}} " if cols else ""
     head = f" S {'ID':>4} {'STATE':<{STATE_W}} {'FOR':>7}{tries} {'COST':>6}  " + f"{'ETA':<7}" * eta
-    lines.append(("head" if fancy else "title", f"{head}{'WORKER':<{NAME_W}} {both}JOB"))
-    head_at = len(lines) - 1
+    lines.append(("head" if fancy else "title", f"{head}{'WORKER':<{NAME_W}} {both}@@JOB"))
     first, items = len(lines), []
     said = [] if status else [j["now"] for j in snap["jobs"] if j["state"] == "running" and j.get("now")]
     said += [] if status else [t["now"] for j in snap["jobs"] if j["state"] == "running" for t in j.get("tasks", ())]
@@ -484,6 +483,7 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
     deep = max((depth(node) for node in nodes), default=0)
     room = size - plen - JOB_MIN - 1  # what NOW may take, so that JOB keeps its least
     nw = min(max(map(len, said)), room, max(12, (size - plen) * 2 // 5)) if said and room >= 12 else 0  # NOW column
+    lines[-1] = (lines[-1][0], lines[-1][1].replace("@@", f"{'NOW'[:nw]:<{nw}} " if nw else ""))  # cut to NOW's cells
 
     def longest(leaf):  # the cells of JOB text a row would like, to keep the indent from wrapping a title
         job = leaf["job"] or {}
@@ -519,16 +519,16 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
         prefix = (f"{head}{SHOWN.get(state, state):<{STATE_W}} {since}{attempt} {cost}  "
                   + f"{left:<7}" * eta + f"{fit(clean(name).rpartition('.')[2], NAME_W)} {cells}")
         text = f"{why}{epic}{body}"
+        cell = fit(clean(now_text), nw).rstrip() if nw else ""  # the NOW cell is left of JOB, which runs to the edge
+        seen = f":{len(prefix)}:{len(prefix) + len(cell)}" if cell else ""
+        prefix += fit(cell, nw) + " " * bool(nw)
         base, prefix = look.width(prefix), prefix + (guide if text.strip() else "")  # no branch to nothing
-        style = f"job:{state}:{len(head)}:{len(prefix)}:{len(why)}:{len(epic)}:{bad}"
-        start, cut = len(lines), size - nw - 1 if nw else size
+        style = f"job:{state}:{len(head)}:{len(prefix)}:{len(why)}:{len(epic)}:{bad}{seen}"
+        start = len(lines)
         if one:
-            lines.append((style, fit(clean(prefix + text), cut)))
+            lines.append((style, fit(clean(prefix + text), size)))
         else:
-            add(style, prefix + text, " " * base + cont, "name", cut)
-        if nw and now_text:
-            pad = fit(lines[start][1], cut)
-            lines[start] = (f"{style}:{len(pad) + 1}", f"{pad} {fit(clean(now_text), nw).rstrip()}")
+            add(style, prefix + text, " " * base + cont, "name", size)
         if select is not None:
             items.append((select, start, len(lines), goes))
 
@@ -615,8 +615,6 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
                     f"{look.ago(now - (job['finished'] or job['created'])):>8} ${job['cost']:>6.2f}  "
                     f"{clean(job['title'])}")
             lines.extend(("dim", t) for t in look.wrap(text, size, " " * 36))
-    if nw:
-        lines[head_at] = (lines[head_at][0], fit(lines[head_at][1], size - nw - 1) + " NOW")
     if height is not None:
         lines.extend([("", "")] * (height - len(lines) - 1))
     lines.append(("title", " " + HELP))
