@@ -8,7 +8,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from . import broker, mail, runner, secret, slack_read
+from . import broker, hlog, mail, runner, secret, slack_read
 from .handover import clean
 from .inbox import gws
 
@@ -144,19 +144,31 @@ def answer(realm, prompt, now=None, searches=SEARCHES) -> str:
     return text if len(text) <= MAX_ANSWER else text[:MAX_ANSWER] + "\n\n[cut here: too long]"
 
 
+def source_of(realm, prompt) -> str:
+    """The source a lookup names, if this realm allows it; the search words are never logged."""
+    try:
+        return hlog.word(json.loads(prompt).get("source"), realm.lookups)
+    except (ValueError, AttributeError, TypeError):
+        return "?"
+
+
 def step(realm, ask, searches=SEARCHES, wait=30, epic=""):
     job = ask("claim", worker="reader", role="reader", wait=wait, epic=epic)
     if not job:
         return None
+    look = f"lookup #{hlog.num(job['id'])}"
+    hlog.say(realm, "reader", f"{look} taken: {source_of(realm, job['prompt'])}")
     try:
         with runner.beating(ask, job):
-            ok, result = True, answer(realm, job["prompt"], searches=searches)
+            ok, result, how = True, answer(realm, job["prompt"], searches=searches), "answered"
     except Exception as exc:  # odd data from outside may fail this lookup, never the reader
-        ok, result = False, f"lookup failed: {type(exc).__name__}: {exc}"
+        ok, result, how = False, f"lookup failed: {type(exc).__name__}: {exc}", f"failed ({type(exc).__name__})"
+    hlog.say(realm, "reader", f"{look} {how}")
     try:
         ask("finish", job_id=job["id"], lease=job["lease"], ok=ok, result=result)
-    except broker.Refused as exc:
-        print(f"#{job['id']} dropped: {exc}", flush=True)  # cancelled meanwhile
+    except broker.Refused:
+        hlog.say(realm, "reader", f"{look} dropped: cancelled meanwhile")
+        print(f"#{hlog.num(job['id'])} dropped: cancelled meanwhile", flush=True)  # cancelled meanwhile
     return job
 
 

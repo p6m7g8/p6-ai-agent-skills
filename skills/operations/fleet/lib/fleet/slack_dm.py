@@ -5,7 +5,7 @@ import threading
 import time
 import urllib.request
 
-from . import broker, secret, top
+from . import broker, hlog, secret, top
 from .handover import clean
 from .websocket import WebSocket
 
@@ -48,6 +48,7 @@ ATOM, BLOCK, TEXT, BLOCKS, MAX_PARTS = 2400, 2900, 7300, 46, 6
 LABELS = {"title": "Title", "repo": "Repo", "branch": "Branch", "head": "Commit", "body": "Body",
           "changes": "Changed files"}
 KINDS = {"github.draft_pr": "pull request"}
+EVENTS = ("events_api", "interactive", "slash_commands")  # the kinds of Slack message the log may name
 HEADING = re.compile(r"^ {0,3}#{1,6} +(\S.*)$")
 FENCE = re.compile(r"^ {0,3}`{3,}([\w+.#-]*)\s*$")
 HASH = re.compile("^[0-9a-f]{40}$")
@@ -223,13 +224,16 @@ class Bridge:
                 if row["state"] == "asked":
                     for message in question(row, self.realm.name):
                         self.post(channel=self.channel, **message)
+                    hlog.say(self.realm, "slack", f"D{hlog.num(row['id'])} shown, waiting for an answer")
                 else:
                     head = f"D{row['id']} {NEWS.get(row['state'], row['state'])}."
                     result = clean(row["result"])[:500].strip()
                     body = [lit(head, bold=True), *([lit("\n" + result)] if result else [])]
                     self.post(channel=self.channel, text=head, blocks=[rich([section(body)])])
+                    shown = hlog.word(row["state"], NEWS)
+                    hlog.say(self.realm, "slack", f"D{hlog.num(row['id'])} outcome shown: {shown}")
             except Rejected as exc:  # Slack will never take this one, so say so once rather than block all later news
-                print(f"slack: D{row['id']} was refused: {exc}", flush=True)
+                print(f"slack: D{row['id']} was refused ({type(exc).__name__})", flush=True)
                 if row["state"] == "asked":
                     self.say(f"D{row['id']} could not be shown in Slack. Main will show it in your chat: "
                              f"reply yes D{row['id']} or no D{row['id']} there.")
@@ -295,24 +299,30 @@ class Bridge:
                     seen = [*seen[-200:], event]
                     try:
                         self.hear(message.get("type"), message.get("payload", {}))
+                        kind = hlog.word(message.get("type"), EVENTS)
+                        hlog.say(self.realm, "slack", f"{kind} message handled")
                     except Exception as exc:  # one bad message must not end the listening
-                        print(f"slack: could not act on a message: {type(exc).__name__}: {exc}", flush=True)
+                        print(f"slack: could not act on a message: {type(exc).__name__}", flush=True)
 
 
-def keep_telling(tell, pause=time.sleep):
+def keep_telling(tell, pause=time.sleep, log=lambda text: None):
     """Ends when the broker is gone. Slack being down only delays things; nothing is marked as told until it is."""
-    misses = 0
+    misses, last = 0, ""
     while misses < 5:
         try:
             tell()
-            misses = 0
+            misses, last = 0, ""
         except SlackDown as exc:
-            print(f"slack: {exc}", flush=True)
+            print(f"slack: Slack is not answering ({type(exc).__name__})", flush=True)
             misses = 0
+            if last != "slack":  # said when it starts, not every ten seconds
+                log(f"Slack is not answering ({type(exc).__name__}); trying again")
+            last = "slack"
             pause(10)
         except OSError as exc:
-            print(f"broker: {exc}", flush=True)
+            print(f"broker: no answer ({type(exc).__name__})", flush=True)
             misses += 1
+            log(f"broker did not answer ({type(exc).__name__}), miss {misses} of 5")
             pause(2)
 
 
@@ -321,9 +331,11 @@ def loop(realm):
     while True:
         try:
             channel = api(bot, "conversations.open", users=realm.slack_user)["channel"]["id"]
+            hlog.say(realm, "slack", "connected to the DM")
             break
         except SlackDown as exc:
-            print(f"slack: {exc}; trying again", flush=True)
+            hlog.say(realm, "slack", f"could not open the DM ({type(exc).__name__}); trying again")
+            print(f"slack: could not open the DM ({type(exc).__name__}); trying again", flush=True)
             broker.call(realm.socket, "untold")  # ends this helper if the broker is gone
             time.sleep(10)
     bridge = Bridge(realm, lambda op, **a: broker.call(realm.socket, op, **a),
@@ -333,13 +345,15 @@ def loop(realm):
         while True:
             try:
                 ws = WebSocket.connect(api(app, "apps.connections.open")["url"])
+                hlog.say(realm, "slack", "listening")
                 try:
                     bridge.listen(ws)
                 finally:
                     ws.close()
             except (SlackDown, OSError, ValueError) as exc:
-                print(f"slack: {exc}; connecting again", flush=True)
+                hlog.say(realm, "slack", f"connection lost ({type(exc).__name__}); connecting again")
+                print(f"slack: connection lost ({type(exc).__name__}); connecting again", flush=True)
                 time.sleep(5)
 
     threading.Thread(target=listen, daemon=True).start()
-    keep_telling(bridge.tell)
+    keep_telling(bridge.tell, log=lambda text: hlog.say(realm, "slack", text))
