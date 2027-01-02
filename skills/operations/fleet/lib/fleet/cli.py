@@ -25,8 +25,17 @@ def init(realm, args):
 
 
 def login(realm, args):
-    print(secret.HELP[args.what])
-    secret.store(realm, args.what)
+    if not args.owner:
+        print(secret.HELP[args.what])
+        return secret.store(realm, args.what)
+    if args.what != "github":
+        raise SystemExit("fleet: --owner goes only with the github login")
+    owner = args.owner.lower()
+    if owner not in secret.owners(realm):
+        named = ", ".join(secret.owners(realm))
+        raise SystemExit(f"fleet: no github entry of {realm.name} names the owner {args.owner}; it names: {named}")
+    print(secret.owner_help(owner))
+    secret.store(realm, f"github-{owner}")
 
 
 def running(realm) -> bool:
@@ -129,7 +138,7 @@ def open_all(realm, args, windows):
     plan = plan_windows(realm, args, windows.all())
     secret.read(realm, "claude")
     start_broker(realm)
-    if realm.github and secret.have(realm, "github"):
+    if realm.github and secret.have_github(realm):
         background(realm, "github-writer")
     if realm.slack_user and secret.have(realm, "slack-bot") and secret.have(realm, "slack-app"):
         background(realm, "slack")
@@ -275,8 +284,9 @@ def main(argv=None):
         return sub
 
     add("init", init, "install the sandbox for a realm")
-    add("login", login, "store one of this realm's tokens in the Keychain").add_argument(
-        "what", nargs="?", default="claude", choices=secret.HELP)
+    sign_in = add("login", login, "store one of this realm's tokens in the Keychain")
+    sign_in.add_argument("what", nargs="?", default="claude", choices=secret.HELP)
+    sign_in.add_argument("--owner", default="", help="with github: a token for the repos of this owner only")
     open_up = add("up", up, "open the fleet's windows")
     open_up.add_argument("--workers", type=int, default=1)
     open_up.add_argument("--checkers", type=int, default=1)

@@ -350,6 +350,12 @@ jobs asking for writes are refused as before. Only the fields of a known request
 
 A yes lasts 30 minutes and fits one payload. If a writer dies halfway, the write becomes `unsure` and never reruns.
 
+A fine-grained GitHub token covers one owner, so a realm whose `github` repos have several owners logs in once for each:
+`fleet login REALM github --owner OWNER` (Keychain service `fleet-REALM-github-OWNER`, owner in lower case). For each
+write the github-writer reads the token of the owner in the payload's `repo`, else the plain `github` token, when the
+write is done, so a new login needs no restart. A token is never tried against a second owner. With no token the write
+fails with the login command to run, and the writer goes on. `up` starts the writer if any GitHub token exists.
+
 ## Lookups
 
 A goal can need facts from a service such as a calendar. The dispatcher adds a `lookup` job with a source and search
