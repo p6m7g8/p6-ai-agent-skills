@@ -7,7 +7,7 @@ import sqlite3
 import subprocess
 
 from . import test_flow as flow
-from .helpers import RAW, RealmCase
+from .helpers import EpicBroker, RAW, RealmCase
 
 from fleet import broker, config, handover, ledger, prune, runner
 
@@ -37,7 +37,7 @@ class BringsCase(RealmCase):
         git(repo, "add", ".")
         git(repo, "commit", "-qm", "a")
         self.realm = config.parse({**RAW, "name": "alpha", "repos": {"demo": str(repo)}, "github": {}})
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.seen = []
         self.jobs_dir = self.realm.state / "jobs"
@@ -315,6 +315,13 @@ class ListTest(BringsCase):
                                  {"id": self.work, "goal": self.goal_a, "title": "Goal A title"}])
         self.assertNotIn(HOSTILE, json.dumps(found))
 
+    def test_an_epic_goal_is_named_by_the_goal_a_person_typed(self):
+        below = self.b._add("plan", HOSTILE, "p", parent=self.goal_a, epic="testing", repo="demo", state="done")
+        newer = self.make_work(below)
+        found = self.bringable()[1]
+        self.assertEqual(found[0], {"id": newer, "goal": below, "title": "Goal A title"})
+        self.assertNotIn(HOSTILE, json.dumps(found))
+
     def test_it_leaves_out_what_cannot_be_brought(self):
         other = self.b._add("plan", "o", "p", repo="other", state="done")
         self.make_work(self.goal_a, state="failed")
@@ -421,7 +428,7 @@ class RestoreTest(BringsCase):
         self.b.db.execute("UPDATE jobs SET attempt = 1 WHERE id = ?", (first["id"],))
         self.needs = (first["id"],)
         new = self.b._add("work", "t", "p", parent=self.goal_a, repo="demo", needs=json.dumps([first["id"]]),
-                          brings=self.work)
+                          epic="testing", brings=self.work)
         self.b.db.execute("UPDATE jobs SET state = 'done' WHERE id < ?", (new,))
         self.b.db.execute("UPDATE jobs SET state = 'queued' WHERE id = ?", (new,))
         self.b.db.execute("UPDATE jobs SET state = 'done' WHERE kind = 'plan'")
@@ -431,7 +438,7 @@ class RestoreTest(BringsCase):
         self.assertEqual(has_git, {str(self.work): True, str(first["id"]): False})
 
     def test_a_retry_still_has_the_brought_work_and_the_folder_is_made_once(self):
-        new = self.b._add("work", "t", "p", parent=self.goal_a, repo="demo", brings=self.work)
+        new = self.b._add("work", "t", "p", parent=self.goal_a, repo="demo", epic="testing", brings=self.work)
         self.go(ok=False)
         self.go()
         self.assertEqual(self.b.job(new)["attempt"], 2)
@@ -441,21 +448,23 @@ class RestoreTest(BringsCase):
         self.assertEqual(second[4], 1)  # it resumed its own first attempt
 
     def test_a_job_that_continues_gets_the_brought_repo_again(self):
-        old = self.b._add("work", "t", "p", parent=self.goal_a, repo="demo", brings=self.work, state="failed")
-        new = self.b._add("work", "t", "p", parent=self.goal_a, repo="demo", brings=self.work, continues=old)
+        old = self.b._add("work", "t", "p", parent=self.goal_a, repo="demo", epic="testing", brings=self.work,
+                          state="failed")
+        new = self.b._add("work", "t", "p", parent=self.goal_a, repo="demo", epic="testing", brings=self.work,
+                          continues=old)
         self.go()
         self.assertEqual(self.seen[-1][:3], ([str(self.work)], {str(self.work): True}, True))
         self.assertEqual(self.b.job(new)["brings"], self.work)
 
     def test_the_new_job_starts_from_the_repo_not_from_the_brought_files(self):
-        self.b._add("work", "t", "p", parent=self.goal_a, repo="demo", brings=self.work)
+        self.b._add("work", "t", "p", parent=self.goal_a, repo="demo", epic="testing", brings=self.work)
         self.go()
         box = runner.box_of(self.realm, {"id": self.work + 1, "attempt": 1})
         self.assertFalse((box / "work/done.txt").exists())
         self.assertTrue((box / "work/a.txt").exists())
 
     def test_a_gone_archive_fails_the_job_with_a_reason(self):
-        new = self.b._add("work", "t", "p", parent=self.goal_a, repo="demo", brings=self.work)
+        new = self.b._add("work", "t", "p", parent=self.goal_a, repo="demo", epic="testing", brings=self.work)
         handover.archive_of(self.jobs_dir / f"{self.work}.1").unlink()
         self.go()
         row = self.b.job(new)
@@ -528,6 +537,6 @@ class PruneUpgradeTest(BringsCase):
         self.addCleanup(db.close)
         self.assertIn("brings", [row[1] for row in db.execute("PRAGMA table_info(jobs)")])
         self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], ledger.VERSION)
-        self.assertEqual(ledger.VERSION, 8)
+        self.assertEqual(ledger.VERSION, 9)
         self.assertIsNone(db.execute("SELECT brings FROM jobs").fetchone()[0])
         self.b.db = db

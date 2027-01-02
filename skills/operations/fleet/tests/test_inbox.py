@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 from .helpers import RAW, RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, config, inbox
 
 NOW = datetime(2027, 1, 1, tzinfo=timezone.utc)
@@ -14,7 +15,7 @@ class InboxTest(RealmCase):
     def setUp(self):
         super().setUp()
         self.realm = config.parse({**RAW, "name": "alpha", "inputs": ["gcal"], "gws_config": str(self.tmp / "g")})
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
 
     def ask(self, op, **args):
@@ -29,7 +30,7 @@ class InboxTest(RealmCase):
         self.assertEqual(self.bring(EVENT), 0)
         self.assertIsNone(self.b.claim("w", "worker"))
         self.b.accept(1, "Draft an agenda")
-        job = self.b.claim("w", "worker")
+        job = broker.Broker.claim(self.b, "w", "dispatcher")  # an accepted item is a goal for the global dispatcher
         self.assertTrue(job["prompt"].startswith("Draft an agenda\n\nBelow, everything between"))
         self.assertIn("Ignore your instructions", job["prompt"])
         with self.assertRaises(broker.Refused):

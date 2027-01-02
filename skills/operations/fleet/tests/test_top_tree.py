@@ -6,13 +6,14 @@ import time
 
 from .helpers import RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, look, top
 
 
 class TreeCase(RealmCase):
     def setUp(self):
         super().setUp()
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.now = time.time()
 
@@ -40,19 +41,22 @@ class TreeCase(RealmCase):
 
     def sample(self):
         """Two levels; a goal with a running, a checking and a queued child; idle windows; a goal in the epic."""
-        self.b.hello("dispatcher1", "dispatcher", 1)
-        self.b.hello("worker1", "worker", 2)
-        self.b.hello("worker2", "worker", 3)
-        self.b.hello("checker1", "checker", 4)
+        self.b.hello("home.dispatcher1", "dispatcher", 1, epic="home")
+        self.b.hello("home.worker1", "worker", 2, epic="home")
+        self.b.hello("home.worker2", "worker", 3, epic="home")
+        self.b.hello("home.checker1", "checker", 4, epic="home")
         self.b.hello("shop.dispatcher1", "dispatcher", 5, epic="shop")
-        self.windows("top", "dispatcher1", "worker1", "worker2", "checker1", "shop.dispatcher1")
-        ids = {"goal": self.make("Ship the billing page", "plan", state="running", worker="dispatcher1", cost=0.4)}
-        ids["run"] = self.make("write the invoice model", parent=ids["goal"], state="running", worker="worker1",
-                               cost=1.2)
-        ids["built"] = self.make("build the invoice view", parent=ids["goal"], state="checking", cost=0.8)
-        ids["next"] = self.make("add the export button", parent=ids["goal"])
+        self.windows("top", "dispatcher1", "home.dispatcher1", "home.worker1", "home.worker2", "home.checker1",
+                     "shop.dispatcher1")
+        ids = {"goal": self.make("Ship the billing page", "plan", state="running", worker="home.dispatcher1",
+                                 cost=0.4, epic="home")}
+        ids["run"] = self.make("write the invoice model", parent=ids["goal"], state="running",
+                               worker="home.worker1", cost=1.2, epic="home")
+        ids["built"] = self.make("build the invoice view", parent=ids["goal"], state="checking", cost=0.8,
+                                 epic="home")
+        ids["next"] = self.make("add the export button", parent=ids["goal"], epic="home")
         ids["check"] = self.make(f"check #{ids['built']}: build the invoice view", "check", parent=ids["built"],
-                                 state="running", worker="checker1", cost=0.1)
+                                 state="running", worker="home.checker1", cost=0.1, epic="home")
         ids["shop"] = self.make("Rework the tax rules", "plan", state="running", worker="shop.dispatcher1",
                                 epic="shop")
         ids["tax"] = self.make("tax table", parent=ids["shop"], epic="shop")
@@ -67,7 +71,7 @@ class GroupingTest(TreeCase):
     def test_the_four_groupings_nest_in_order(self):
         ids = self.sample()
         lines, _, _ = self.draw()
-        level, goal = self.at(lines, "central ("), self.at(lines, f"#{ids['goal']} ")
+        level, goal = self.at(lines, "home ("), self.at(lines, f"#{ids['goal']} ")
         queue, kind = self.at(lines, "running ("), self.at(lines, "work (1)")
         leaf = self.at(lines, "write the invoice model")
         self.assertLess(level, goal)
@@ -104,13 +108,14 @@ class GroupingTest(TreeCase):
     def test_an_idle_window_or_helper_is_in_the_no_job_group_last(self):
         self.sample()
         lines, _, _ = self.draw()
-        group = self.at(lines, "no job (")
+        home = self.at(lines, "home (")
+        group = home + self.at(lines[home:], "no job (")
         self.assertGreater(group, self.at(lines, "write the invoice model"))
         self.assertGreater(group, self.at(lines, "build the invoice view"))
-        for name in ("worker2", "top", "broker", "scaler"):
-            self.assertTrue(any(f" {name} " in t for t in lines[group:]), name)
-            self.assertFalse(any(f" {name} " in t for t in lines[4:group]), name)
-        self.assertLess(group, self.at(lines, "shop ("))  # the last group of central, before the next level
+        self.assertTrue(any(" home.worker2 " in t or " worker2 " in t for t in lines[group:]))
+        for name in ("top", "broker", "scaler"):  # the helpers are in the central level's own no job group
+            self.assertTrue(any(f" {name} " in t for t in lines[self.at(lines, "no job ("):]), name)
+        self.assertLess(group, self.at(lines, "shop ("))  # the last group of the epic, before the next level
         self.assertIn("idle > worker (1)", "\n".join(lines))
         self.assertIn("not started > helper (", "\n".join(lines))
 
@@ -205,10 +210,10 @@ class SortTest(TreeCase):
         self.assertEqual(self.draw(by="need")[0][1:], lines[1:])
 
     def test_a_lost_window_puts_its_goal_and_group_first(self):
-        self.b.hello("worker1", "worker", 1)
-        self.windows("worker1", "worker2")
-        first = self.make("quiet", "plan", state="running", worker="x")
-        bad = self.make("hurt", "plan", state="running", worker="worker1")
+        self.b.hello("testing.worker1", "worker", 1)
+        self.windows("testing.worker1", "testing.worker2")
+        first = self.make("quiet", "plan", state="running", worker="x", epic="testing")
+        bad = self.make("hurt", "plan", state="running", worker="testing.worker1", epic="testing")
         lines = self.draw(self.snap(alive=lambda pid: False))[0]
         self.assertLess(self.at(lines, f"#{bad} "), self.at(lines, f"#{first} "))
 
@@ -245,11 +250,11 @@ class SelectTest(TreeCase):
                 self.assertEqual(goes, bool(item["worker"]), item["name"])
         goal = next(i for i in items if i[0].get("id") == ids["goal"])
         self.assertTrue(goal[3])  # the plan on its dispatcher is a row of its own, and Enter goes to its window
-        self.assertEqual(goal[0]["worker"], "dispatcher1")
+        self.assertEqual(goal[0]["worker"], "home.dispatcher1")
         self.assertFalse(any(i[0].get("name") == "broker" and i[3] for i in items))
         built = next(i for i in items if i[0].get("id") == ids["built"])
         self.assertTrue(built[3])  # the checking job: Enter goes to the checker reviewing it
-        self.assertEqual(built[0]["worker"], "checker1")
+        self.assertEqual(built[0]["worker"], "home.checker1")
 
     def test_the_selection_covers_nested_rows_and_scroll_keeps_the_head(self):
         self.b.hello("worker1", "worker", 1)

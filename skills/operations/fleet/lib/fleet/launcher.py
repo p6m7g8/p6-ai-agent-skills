@@ -60,10 +60,11 @@ def model_label(realm, role, model="") -> str:
 
 
 def window_title(realm, name):
-    """The title shown on a window: `REALM (role) N [model/effort]`, then the epic for a group. Display only."""
-    if name == "top":
-        return f"{realm.name} (top)"
+    """The title shown on a window: `REALM (role) N [model/effort]`, then the epic for a group. A control window has
+    no number: `REALM (control)`, then its epic. Display only."""
     epic, _, short = name.rpartition(".")  # an epic name holds no dot
+    if short == "top":
+        return f"{realm.name} (control)" + (f" {epic}" if epic else "")
     role, number = re.fullmatch(r"([a-z]+)(\d+)", short).groups()
     title = f"{realm.name} ({role}) {number} [{model_label(realm, role)}]"
     return f"{title} {epic}" if epic else title
@@ -109,8 +110,16 @@ def group_of(name) -> str:
 
 
 def count_role(names, role) -> int:
-    """Windows of one role; `up` and the scaler both count for max_workers this way."""
-    return sum(role_of(name) == role for name in names)
+    """Windows of one role; `up` and the scaler both count for max_workers this way. The global dispatcher is left
+    out, so that it can never starve the epics."""
+    return sum(role_of(name) == role and (role != "dispatcher" or bool(group_of(name))) for name in names)
+
+
+def control_for(realm, epic):
+    """The (name, command) of the control window: global, or the one of an epic."""
+    if not epic:
+        return "top", f"{BIN} top {realm.name}"
+    return f"{epic}.top", f"{BIN} top {realm.name} --epic {epic}"
 
 
 def window_for(realm, epic, role, n):
@@ -160,6 +169,21 @@ class Windows:
         except (FileNotFoundError, ValueError):
             return set()
         return {n for n in found if isinstance(n, str)} if isinstance(found, list) else set()
+
+    def closed(self) -> set:
+        """Epics a person closed with `down --epic`: the scaler leaves them shut until `up --epic`."""
+        try:
+            found = json.loads((self.realm.state / "closed.json").read_text())
+        except (FileNotFoundError, ValueError):
+            return set()
+        return {n for n in found if isinstance(n, str)} if isinstance(found, list) else set()
+
+    def set_closed(self, epic, shut=True):
+        with self.hold():
+            old = self.closed()
+            new = old | {epic} if shut else old - {epic}
+            if new != old:
+                self._save(sorted(new), self.realm.state / "closed.json")
 
     def _save(self, windows, path=None):
         path = path or self.path

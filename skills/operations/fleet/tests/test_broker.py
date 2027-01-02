@@ -8,13 +8,14 @@ from unittest import mock
 
 from .helpers import RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, ledger, runner
 
 
 class BrokerTest(RealmCase):
     def setUp(self):
         super().setUp()
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
 
     def run_one(self, role, result="ok", ok=True, cost=0.1):
@@ -158,7 +159,7 @@ class BrokerTest(RealmCase):
     def test_restart_keeps_jobs_and_old_lease_still_works(self):
         self.b.submit("t", "p")
         job = self.b.claim("t", "worker")
-        again = broker.Broker(self.realm)
+        again = EpicBroker(self.realm)
         self.addCleanup(again.db.close)
         self.assertIsNone(again.claim("other", "worker"))
         self.assertEqual(again.finish(job["id"], job["lease"], True), "checking")
@@ -288,7 +289,7 @@ class BrokerTest(RealmCase):
         self.b.submit("kept", "p")
         self.b.db.execute("ALTER TABLE jobs DROP COLUMN writes")
         self.b.db.close()
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.run_one("worker")
         self.assertEqual((self.b.job(1)["title"], self.b.job(1)["writes"]), ("kept", "[]"))

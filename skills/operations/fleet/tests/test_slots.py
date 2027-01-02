@@ -12,6 +12,7 @@ from unittest import mock
 from .helpers import RAW, RealmCase
 from .test_flow import pack
 
+from .helpers import EpicBroker
 from fleet import board, broker, config, launcher, runner
 
 REPORT = '{"report": "r"}'
@@ -21,7 +22,7 @@ class SlotsTest(RealmCase):
     def setUp(self):
         super().setUp()
         self.realm = config.parse({**RAW, "name": "alpha"})
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.lock, self.ops, self.halts, self.procs, self.ended = threading.Lock(), [], [], [], []
         self.finished, self.hold = threading.Semaphore(0), False

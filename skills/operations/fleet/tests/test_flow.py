@@ -8,6 +8,7 @@ from unittest import mock
 
 from .helpers import RAW, RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, change, config, gate, handover, launcher, runner
 
 
@@ -27,7 +28,7 @@ class FlowTest(RealmCase):
                                     "commit", "-qm", "a"]):
             subprocess.run(["git", "-C", str(repo), *args], check=True)
         self.realm = config.parse({**RAW, "name": "alpha", "repos": {"demo": str(repo)}, "github": {}})
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.seen = []
 
@@ -233,7 +234,7 @@ class WindowTitleTest(RealmCase):
         self.assertEqual(title("checker12", checker="xhigh"), "p6 (checker) 12 [opus-5-5/xhigh]")
         self.assertEqual(title("search.worker2", worker="low"), "p6 (worker) 2 [sonnet-5-5/low] search")
         self.assertEqual(title("v2-api9.dispatcher1"), "p6 (dispatcher) 1 [opus-5-6/default] v2-api9")
-        self.assertEqual(title("top", worker="high"), "p6 (top)")
+        self.assertEqual(title("top", worker="high"), "p6 (control)")
 
 
 class WindowsTest(RealmCase):

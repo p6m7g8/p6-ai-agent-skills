@@ -4,7 +4,7 @@ import json
 import os
 import subprocess
 
-from .helpers import RealmCase
+from .helpers import EpicBroker, RealmCase
 from .test_flow import pack
 
 from fleet import broker, handover, runner
@@ -42,7 +42,7 @@ class GroupCase(RealmCase):
                  "dotfiles/gamma": str(group / "gamma"), "solo": str(self.tmp / "solo"),
                  "other": str(self.tmp / "solo")}
         self.realm = dataclasses.replace(self.realm, repos=repos, github={k: "o/x" for k in repos if "/" in k})
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.group = group
 
@@ -186,7 +186,7 @@ class LookTest(GroupCase):
         make_repo(self.tmp / "made", "m.txt", "made\n")
         repos = {**self.realm.repos, "made": str(self.tmp / "made"), "made/x": str(self.tmp / "solo")}
         self.realm = dataclasses.replace(self.realm, repos=repos)
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         box = self.fill(self.run_job("made"))
         self.assertEqual((box / "work/m.txt").read_text(), "made\n")

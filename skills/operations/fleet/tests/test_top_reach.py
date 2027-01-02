@@ -6,6 +6,7 @@ from unittest import mock
 
 from .helpers import RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, look, top
 
 BLANK = ("", "")
@@ -14,7 +15,7 @@ BLANK = ("", "")
 class ReachTest(RealmCase):
     def setUp(self):
         super().setUp()
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         for name in ("worker1", "worker2"):
             self.b.hello(name, "worker", 1)

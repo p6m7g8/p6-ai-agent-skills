@@ -131,12 +131,14 @@ def eta_of(job, now) -> str:
     return f"~{max(1, round(left / 60))}m" if left < 5400 else f"~{left / 3600:.1f}h"
 
 
-def requests_of(jobs, kids, now) -> list:
-    """The goals the user gave that have not ended, oldest first: a plan, or a job given directly with no parent. An
-    item from outside that is still held is not one of them. Review stays, as it waits for a person."""
+def requests_of(jobs, kids, now, epic="") -> list:
+    """The goals the user gave that have not ended, oldest first: a job with no parent (a goal, or a job given
+    directly). Epic goals have a parent and show under their epic. An item from outside that is still held is not one
+    of them. Review stays, as it waits for a person. `mine` keeps all goals of one epic, for an epic's own view."""
     out, checks = [], checks_of(jobs)
     for job in sorted(jobs, key=lambda j: j["id"]):
-        goal = job["kind"] == "plan" or job["parent"] is None and job["kind"] in ("work", "research")
+        goal = job["parent"] is None and job["kind"] in ("plan", "work", "research")
+        goal = goal or bool(epic) and job["kind"] == "plan"
         if not goal or job["state"] in ("done", "failed", "cancelled", "held"):
             continue
         total, ended = kids.get(job["id"], (0, 0))
@@ -188,7 +190,7 @@ def roots_of(jobs, db=None) -> tuple:
     return roots, extra
 
 
-def snapshot(realm, now=None, is_alive=alive, cache=None) -> dict:
+def snapshot(realm, now=None, is_alive=alive, cache=None, epic="") -> dict:
     """The ledger as the view needs it, with one row for each window and each helper. A dead worker stays listed, as
     `lost`, only if its window is still open or it holds a job."""
     now = now or time.time()
@@ -237,8 +239,11 @@ def snapshot(realm, now=None, is_alive=alive, cache=None) -> dict:
         worker["state"] = "lost" if not up[name] else held or "idle"
     roles = {(w["epic"], w["role"]) for w in workers if w["state"] != "lost"}
     workers = [w for w in workers if w["state"] != "lost" or w["name"] in opened or w["name"] in holders]
+    closed = sorted(Windows(realm).closed())
     for job in jobs:
-        if job["state"] == "queued" and not job["why"] and (job["epic"], KINDS[job["kind"]]) not in roles:
+        if job["state"] == "queued" and not job["why"] and job["epic"] in closed:
+            job["why"] = f"epic {job['epic']} is closed; open it with fleet up {realm.name} --epic {job['epic']}"
+        elif job["state"] == "queued" and not job["why"] and (job["epic"], KINDS[job["kind"]]) not in roles:
             job["why"] = f"no {KINDS[job['kind']]} running"
     for job in jobs:
         if job["state"] == "running":  # what it does now; never for a run that stalled or ended
@@ -252,9 +257,15 @@ def snapshot(realm, now=None, is_alive=alive, cache=None) -> dict:
     for helper in helpers:  # a helper's own job (the reader's lookup) is shown on its row
         helper["title"], helper["id"] = (helper["job"]["title"], helper["job"]["id"]) if helper["job"] else ("", None)
     skip = {h["name"] for h in helpers}  # a helper that also says hello as a worker has the one row
+    rows = window_rows(realm, opened, workers, busy, now, skip)
+    if epic:  # an epic's own view: its windows, goals, and jobs, and no helpers
+        jobs = [j for j in jobs if j["epic"] == epic]
+        ids = {j["id"] for j in jobs}
+        rows, helpers, closed = [r for r in rows if r["epic"] == epic], [], [c for c in closed if c == epic]
+        writes = [w for w in writes if w["job"] in ids]
     return {"now": now, "jobs": jobs, "workers": workers, "spent": spent, "done": done, "writes": writes,
-            "rows": window_rows(realm, opened, workers, busy, now, skip), "helpers": helpers,
-            "requests": requests_of(jobs, kids, now), "roots": roots, "ancestors": ancestors}
+            "rows": rows, "helpers": helpers, "closed": closed, "epic": epic,
+            "requests": requests_of(jobs, kids, now, epic), "roots": roots, "ancestors": ancestors}
 
 
 def window_rows(realm, opened, workers, busy, now, skip=()) -> list:
@@ -268,7 +279,7 @@ def window_rows(realm, opened, workers, busy, now, skip=()) -> list:
     rows = []
     for name in sorted({*opened, *have} - set(skip), key=lambda n: (KIND_ORDER.get(launcher.role_of(n), 9), n)):
         worker = have.get(name)
-        if name == "top":
+        if launcher.role_of(name) == "top":
             state = "up"
         elif worker is None:
             state = "starting" if young else "lost"  # a window with no worker has not said hello, or has died
@@ -282,7 +293,7 @@ def window_rows(realm, opened, workers, busy, now, skip=()) -> list:
             shown = job["state"] if job and state == "idle" else state
             rows.append({"name": name, "worker": name, "state": shown, "job": job, "label": label,
                          "title": job["title"] if job else "", "id": job["id"] if job else None,
-                         "epic": worker["epic"] if worker else "" if name == "top" else launcher.group_of(name)})
+                         "epic": worker["epic"] if worker else launcher.group_of(name)})
     return rows
 
 
@@ -402,10 +413,14 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
     done, budget = snap["done"], realm.day_budget_usd
     each = f"${snap['spent'] / done:.2f} per job finished today" if done else "nothing finished today"
     bar, pct, level = look.meter(snap["spent"], budget, 16, fancy)
-    lines.append(("title", f" {'◆ ' if fancy else ''}fleet top   {realm.name.upper()}   {stamp}   sort: {by}"))
+    where = f"   epic {snap['epic']}" if snap.get("epic") else ""
+    lines.append(("title", f" {'◆ ' if fancy else ''}fleet top   {realm.name.upper()}{where}   {stamp}   sort: {by}"))
     lines.extend(("counts", t) for t in look.pack(
         " Jobs     ", [f"{mark(s)} {s} {count[s]}" for s in ORDER if s in count] or ["none"], size))
     add(level, f" Spend    {bar} {pct}  ${snap['spent']:.2f} of ${budget:.2f} today   {each}", " " * 10)
+    for name in snap.get("closed", ()):
+        add("bad", f" Closed   epic {name}: its queued jobs wait; open it with fleet up {realm.name} --epic {name}",
+            " " * 10)
     if snap["writes"]:
         lines.append(("bad", look.rule("NEEDS YOUR DECISION", width, fancy)))
     for write in snap["writes"]:
@@ -648,9 +663,9 @@ def scroll(lines, first, item, height):
     return shown + lines[-1:], row
 
 
-def run(realm, windows, every=5):
-    launcher.announce(realm, "top")  # before curses takes the screen
-    curses.wrapper(_screen, realm, windows, every)
+def run(realm, windows, epic="", every=5):
+    launcher.announce(realm, f"{epic}.top" if epic else "top")  # before curses takes the screen
+    curses.wrapper(_screen, realm, windows, every, epic)
 
 
 def _put(screen, y, text, style, attr, size):
@@ -664,7 +679,7 @@ def _put(screen, y, text, style, attr, size):
         x += look.width(part)
 
 
-def _screen(screen, realm, windows, every):
+def _screen(screen, realm, windows, every, epic=""):
     try:
         curses.curs_set(0)
     except curses.error:
@@ -679,7 +694,7 @@ def _screen(screen, realm, windows, every):
             shown = height, width
             screen.clear()
         if snap is None or time.time() - taken >= every:
-            snap, taken = snapshot(realm, cache=cache), time.time()
+            snap, taken = snapshot(realm, cache=cache, epic=epic), time.time()
         lines, items, first = render(realm, dict(snap, now=time.time()), width, by, fancy, tick, height)
         at = max(0, min(at, len(items) - 1)) if items else -1
         lines, rows = scroll(lines, first, items[at][1:3] if items else None, height)

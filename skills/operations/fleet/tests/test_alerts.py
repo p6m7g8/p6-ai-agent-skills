@@ -15,6 +15,7 @@ from unittest import mock
 
 from .helpers import RAW, ROOT, RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, cli, config, ledger
 
 PASS = '{"verdict": "pass"}'
@@ -32,7 +33,7 @@ class AlertCase(RealmCase):
         raw = {**RAW, "name": "alpha", "research": "ask", "lookups": ["gcal"],
                "gws_config": str(self.tmp / "g"), **more}
         self.realm = config.parse(raw)
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
 
     def setUp(self):
@@ -216,7 +217,7 @@ class DeliveryTest(AlertCase):
         self.b.submit("g", "p", kind="plan")
         self.turn("dispatcher", report())
         self.b.db.close()
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.assertEqual(len(self.b.alerts()), 1)
 
@@ -368,7 +369,7 @@ class ColumnTest(AlertCase):
         db.execute("ALTER TABLE jobs DROP COLUMN reasons")
         db.execute("PRAGMA user_version = 5")
         db.close()
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.b.submit("t", "p", kind="work")
         self.assertEqual(self.b.job(1)["reasons"], "[]")
@@ -387,7 +388,7 @@ class UpgradeTest(AlertCase):
                    " VALUES ('work', 'q', 'p', 'queued', ?)", (now,))
         db.execute("INSERT INTO spend VALUES (?, 1, 999)", (now,))
         db.close()
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.assertEqual(self.b.db.execute("PRAGMA user_version").fetchone()[0], ledger.VERSION)
         self.b.budget_check()
@@ -396,7 +397,7 @@ class UpgradeTest(AlertCase):
         self.assertEqual(len(self.b.alerts()), 1)
 
     def test_an_empty_first_ledger_is_at_the_new_version(self):
-        self.assertEqual(ledger.VERSION, 8)
+        self.assertEqual(ledger.VERSION, 9)
         self.assertEqual(self.b.alerts(), [])
 
 

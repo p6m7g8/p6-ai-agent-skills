@@ -4,7 +4,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-VERSION = 8  # raise this with every change to SCHEMA
+VERSION = 9  # raise this with every change to SCHEMA
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL,
@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   session TEXT NOT NULL DEFAULT '', wrote INTEGER NOT NULL DEFAULT 0,
   writes TEXT NOT NULL DEFAULT '[]', reasons TEXT NOT NULL DEFAULT '[]',
   round INTEGER NOT NULL DEFAULT 0, base INTEGER NOT NULL DEFAULT 0, continues INTEGER,
-  brings INTEGER);
+  brings INTEGER,
+  tainted INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, id);
 CREATE TABLE IF NOT EXISTS events (ts REAL NOT NULL, job INTEGER, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS spend (ts REAL NOT NULL, job INTEGER, usd REAL NOT NULL);
@@ -51,6 +52,14 @@ def add_missing(db: sqlite3.Connection):
     new.close()
 
 
+def carry_over(db: sqlite3.Connection):
+    """Once, on opening a ledger from before global dispatching: open work, checks and research with no epic could
+    never run, so they move to the epic `carried` and finish there. Goals, lookups and held outside items stay."""
+    db.execute("UPDATE jobs SET epic = 'carried' WHERE epic = '' AND kind NOT IN ('plan', 'lookup')"
+               " AND state NOT IN ('done', 'failed', 'cancelled', 'review')"
+               " AND NOT (kind = 'work' AND state = 'held' AND parent IS NULL)")
+
+
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
@@ -63,6 +72,8 @@ def connect(path: Path) -> sqlite3.Connection:
     db.execute("PRAGMA synchronous=FULL")
     db.executescript(f"BEGIN; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;")
     add_missing(db)
+    if 0 < found < 9:
+        carry_over(db)
     if 0 < found < 5:  # alerts began at version 5; a budget already spent must not be announced as news
         db.execute("INSERT OR IGNORE INTO seen VALUES (?, ?)", (budget_key(), time.time()))
     path.chmod(0o600)
@@ -102,6 +113,13 @@ def stuck(db: sqlite3.Connection, job) -> bool:
         if row["state"] in ENDED[1:] or (row["state"] == "queued" and stuck(db, row)):
             return True
     return False
+
+
+def descendants(db: sqlite3.Connection, goal_id: int) -> list:
+    """Every job below a goal, at any depth: epic goals, their jobs, and the checks."""
+    return [r[0] for r in db.execute(
+        "WITH RECURSIVE below(id) AS (SELECT id FROM jobs WHERE parent = ? UNION SELECT j.id FROM jobs j"
+        " JOIN below b ON j.parent = b.id) SELECT id FROM below ORDER BY id", (goal_id,))]
 
 
 def still_open(db: sqlite3.Connection, goal_id: int) -> list:

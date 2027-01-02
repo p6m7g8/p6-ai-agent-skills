@@ -1,9 +1,9 @@
 ---
 name: fleet
 description: >-
-  Run a small, sandboxed fleet of Claude Code sessions in iTerm2 on a Mac: a dispatcher splits a goal, workers do
-  the jobs, and a checker on a different model tests each one. Use when asked to start, watch, stop, or give work to
-  the fleet or swarm. macOS, iTerm2, and Claude Code only.
+  Run a small, sandboxed fleet of Claude Code sessions in iTerm2 on a Mac: a global dispatcher routes a goal to
+  epics, an epic's dispatcher splits it, workers do the jobs, and a checker on a different model tests each one. Use
+  when asked to start, watch, stop, or give work to the fleet or swarm. macOS, iTerm2, and Claude Code only.
 hooks:
   PreToolUse:
     - matcher: "Bash|Monitor|AskUserQuestion"
@@ -32,9 +32,9 @@ Run `bin/fleet` from this folder.
 | To | Run |
 | :- | :- |
 | Set up a realm | `fleet init REALM`, then the user opens `fleet login REALM` (see Rules) |
-| Open the windows | `fleet up REALM --workers 2` |
-| Open a group for one epic | `fleet up REALM --epic NAME --workers 2 --checkers 2` |
-| Give its dispatcher a goal | `fleet submit REALM "title" "the user's words" --repo NAME --epic NAME` |
+| Start the fleet (main's first step) | `fleet up REALM` |
+| Open an epic by hand (people only) | `fleet up REALM --epic NAME --workers 2 --checkers 2`; main never needs it |
+| Give the fleet a goal (no epic) | `fleet submit REALM "title" "the user's words" --repo NAME` |
 | Hear from the fleet | `fleet wait REALM`, run in the background (see Your part) |
 | See what is happening | `fleet status REALM` |
 | Read a goal's report, or one job's result | `fleet show REALM ID` |
@@ -47,17 +47,18 @@ Run `bin/fleet` from this folder.
 | Stop one goal and its jobs | `fleet cancel REALM ID` |
 | Stop | `fleet down REALM` |
 
-About the Open the windows row: `--workers` and `--checkers` are how many to start with, and the fleet opens more
-workers and checkers when ready jobs wait, up to `max_workers` and the day budget. One dispatcher plans up to 4 goals at
-once, and another opens only when all its slots are full and a goal has waited over 120 seconds. It closes the ones it
-opened after 10 idle minutes, and never one with a job or one you started.
+About the start row: it opens only control (`top`) and the global dispatcher. Workers and checkers live inside epics,
+and the scaler opens an epic's windows by itself when its jobs are ready, up to `max_workers` and the day
+budget. An epic's dispatcher plans up to 4 goals at once, and another opens only when all its slots are full and a
+goal has waited over 120 seconds. The scaler closes what it opened: after its grace period when its epic has no open
+job, else after 10 idle minutes, and never a window with a job or one a person started.
 
-`fleet top REALM` and `fleet decide` are tools for people, as is `--direct`, which sends one job to a worker with no
-dispatcher. Main uses none of them.
+`fleet top REALM` and `fleet decide` are tools for people, as is `--direct`, which sends one job to a worker of an epic
+with no dispatcher. Main uses none of them.
 
 ## Your part
 
-You pass things between the user and the dispatcher. The dispatcher owns the goal until it ends. You hear from the fleet
+You pass things between the user and the global dispatcher. It owns the goal until it ends. You hear from the fleet
 only through `fleet wait`. Say nothing to the user when there is no alert, need, decision, or answer.
 
 You never ask the user a question of your own: no clarifying, no confirming, no offering choices. You do no prompt
@@ -67,8 +68,8 @@ the user's words nor the setup make it clear, say in one line that the realm is 
 from the user is not a question of yours: relay an alert, a decision a report asks for, or the request to reply
 `yes D3`, exactly as the fleet gave it, and add nothing.
 
-1. Open the epic.
-2. Submit the request in the user's own words, plus any limits they gave. Add nothing else.
+1. Run `fleet up REALM`. It opens control and the global dispatcher. You never open or pick an epic.
+2. Submit the request in the user's own words, plus any limits they gave, with no epic. Add nothing else.
 3. Start `fleet wait REALM` with the Bash tool, `run_in_background`, and the longest `timeout` it allows. Never poll
    with `fleet status` and never sleep. It exits with one line for each alert. Start it again after each exit and each
    time limit, as long as any goal is open. A second one exits at once, saying one is already running.
@@ -116,3 +117,40 @@ the walls.
 - Do not type into fleet windows or close them by other means than `fleet down`.
 
 Read [references/design.md](references/design.md) before changing any code here.
+
+## Levels
+
+main <-> control <-> global dispatcher <-> epic control <-> epic dispatcher <-> epic workers and checkers.
+
+- `fleet up REALM` opens only `top` (global control) and `dispatcher1` (the global dispatcher), plus the helpers.
+  Control is plain code: the broker, the scaler and `fleet top`. It is not a model session.
+- Workers and checkers exist only inside an epic. `up` refuses `--workers` and `--checkers` without `--epic`, and the
+  broker refuses `hello` and `claim` from a worker or checker with no epic. The reader is a helper and stays global.
+- A goal always enters at the global dispatcher (`fleet submit`, without `--epic`). It answers with
+  `{"epics": [{"epic": "name", "title": "...", "prompt": "..."}]}` or `{"report": "..."}`. Each epic entry becomes a
+  `plan` job under the top goal. Epics of one reply run side by side and cannot need each other; work that depends on
+  other work belongs in one epic. When all its epic goals have ended, the top goal returns to the global dispatcher with
+  their reports. Its role file is `roles/router.md`; the ledger and config role name stays `dispatcher`.
+- An epic's dispatcher (`roles/dispatcher.md`) plans jobs for its epic as before. Its report goes up to the global
+  dispatcher, which passes on any access or decision the person must give, word for word.
+- Goals nest: top goal, epic goal, work, check. `cancel` of a top goal stops everything below it. Alerts about done,
+  failed and review go to main only for goals with no parent. Held items, write requests and the job budget stop reach
+  main from any depth.
+- The scaler opens an epic by itself when it has ready jobs: first `EPIC.top` (`fleet top REALM --epic EPIC`), then its
+  dispatcher, then workers and checkers. Everything it opens is an extra. Extras of an epic with no open job close
+  right after their grace period; in an open epic the 10 minute idle rule stays. An idle extra also closes early when
+  another epic waits for a window of that role and `max_workers` is met, so more epics than `max_workers` finish one
+  after another. The control window closes when its epic has no role window left.
+- `fleet down --epic NAME` is remembered (`closed.json`): the scaler does not reopen that epic until
+  `fleet up REALM --epic NAME`. `fleet top` and `fleet status` say so, and so does each waiting job. A plain `down`
+  then `up` loses nothing: epics with ready jobs open again by themselves.
+- `max_workers` is a realm-wide ceiling for each role over all epics. The global dispatcher does not count toward the
+  dispatcher ceiling; at most 2 global dispatcher windows open.
+- `submit --epic` with a goal is refused. `--direct` needs `--epic`. `--research` without `--epic` goes to the epic
+  `research`.
+- An accepted outside item becomes a top goal (`plan`), titled by the person's words, never by the item.
+- A job has a `tainted` flag. An epic goal made in a later round of a top goal, or descended from an accepted outside
+  item, is tainted, and its web questions are held even when `research` is `free`.
+- Ledger version 8 adds `tainted`. Opening an older ledger once moves open work, checks and research with no epic to the
+  epic `carried`. Upgrade: `fleet down REALM`, then `fleet up REALM`.
+- Window titles: `REALM (control)` and `REALM (control) EPIC`.

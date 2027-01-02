@@ -7,13 +7,14 @@ import time
 
 from .helpers import RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, cli, launcher, look, top
 
 
 class RowsTest(RealmCase):
     def setUp(self):
         super().setUp()
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
 
     def windows(self, *names, age=0):
@@ -145,7 +146,7 @@ class RowsTest(RealmCase):
                     self.assertLessEqual(look.width(text), width - 1, text)
 
     def test_a_dispatcher_with_several_plans_has_one_row_for_each(self):
-        b = broker.Broker(self.realm)
+        b = EpicBroker(self.realm)
         self.addCleanup(b.db.close)
         b.hello("dispatcher1", "dispatcher", 1)
         goals = [b.submit(f"goal {n}", "p", kind="plan") for n in (1, 2)]

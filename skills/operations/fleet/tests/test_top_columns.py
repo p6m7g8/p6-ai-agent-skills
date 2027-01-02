@@ -6,6 +6,7 @@ import time
 
 from .helpers import RAW, RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, config, launcher, look, top
 
 EPIC = "payments-rewrite-q3x"  # 20 characters, the most an epic name may have
@@ -19,13 +20,13 @@ class ColumnsCase(RealmCase):
     def start(self, **more):
         raw = {**RAW, "name": "alpha", "efforts": {"worker": "high", "checker": "medium"}, **more}
         self.realm = config.parse(raw)
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.names = ["top"]
 
     def hello(self, name, pid=1):
         epic, role = launcher.group_of(name), launcher.role_of(name)
-        self.b.hello(name, role, pid, epic=epic)
+        broker.Broker.hello(self.b, name, role, pid, 0, epic)  # a global dispatcher has no epic
         self.names.append(name)
 
     def plan(self, epic, *titles, kind="work"):
@@ -76,19 +77,19 @@ class ModelAndEpicTest(ColumnsCase):
         self.assertTrue(all(look.width(t) <= 149 for t in lines))
 
     def test_the_longest_model_does_not_break_the_alignment_and_the_ledger_model_wins(self):
-        self.hello("checker1")
-        self.hello("worker1")
+        self.hello("testing.checker1")
+        self.hello("testing.worker1")
         self.b.submit("solo", "p")
-        job = self.b.claim("worker1", "worker")
+        job = self.b.claim("testing.worker1", "worker")
         self.b.db.execute("UPDATE jobs SET model = 'claude-haiku-4-5-20251001' WHERE id = ?", (job["id"],))
         _, lines, _, _ = self.draw(150)
         head = next(t for t in lines if "WORKER" in t)
         run = next(t for t in lines if "solo" in t and "worker1" in t)
         self.assertEqual(run.index("haiku-4-5-20251001/high"), head.index("MODEL"))  # recorded model, role's effort
-        self.assertEqual(run.index("central"), head.index("EPIC"))
+        self.assertEqual(run.index("testing"), head.index("EPIC"))
         idle = next(t for t in lines if " checker1 " in t + " ")
         self.assertEqual(idle.index("opus-5-5/medium"), head.index("MODEL"))
-        self.assertEqual(idle.index("central"), head.index("EPIC"))
+        self.assertEqual(idle.index("testing"), head.index("EPIC"))
         self.assertTrue(all(look.width(t) <= 149 for t in lines))
 
     def test_a_queued_job_shows_the_model_of_its_role_and_a_lookup_shows_none(self):
@@ -101,7 +102,7 @@ class ModelAndEpicTest(ColumnsCase):
 
     def test_a_narrow_window_moves_model_and_epic_into_the_job_text_even_for_idle_rows(self):
         self.hello(f"{EPIC}.worker1")
-        self.hello("worker2")
+        self.hello(f"{EPIC}.worker2")
         self.plan(EPIC, "build it")
         self.b.claim(f"{EPIC}.worker1", "worker", epic=EPIC)
         for width in (80, 100):
@@ -109,7 +110,7 @@ class ModelAndEpicTest(ColumnsCase):
             text = " ".join(re.sub(r"[+`]- |\|", "", "\n".join(lines)).split())  # wrapped, and with no tree branches
             self.assertNotIn("MODEL", text)
             self.assertIn(f"worker1 sonnet-5-5/high {EPIC}: build it", text)
-            self.assertIn("worker2 sonnet-5-5/high central", text)  # an idle row too
+            self.assertIn(f"worker2 sonnet-5-5/high {EPIC}", text)  # an idle row too
             self.assertTrue(all(look.width(t) <= width - 1 for t in lines), width)
             for style, t in styled:  # the color offsets still cut the row where the text starts
                 if style.startswith("job:") and "build it" in t:
@@ -129,9 +130,9 @@ class ModelAndEpicTest(ColumnsCase):
         self.assertTrue(target[3])
 
     def test_subagent_rows_leave_both_columns_empty(self):
-        self.hello("worker1")
+        self.hello("testing.worker1")
         self.b.submit("solo", "p")
-        job = self.b.claim("worker1", "worker")
+        job = self.b.claim("testing.worker1", "worker")
         (self.realm.state / "jobs").mkdir(parents=True)
         (self.realm.state / "jobs" / f"{job['id']}.1.now").write_text(json.dumps(
             {"ts": time.time(), "attempt": 1, "now": "x", "tasks": [{"text": "scan", "now": "Read a.py"}]}))
@@ -178,13 +179,13 @@ class CheckingTest(ColumnsCase):
         self.assertEqual(target[0]["worker"], f"{EPIC}.checker1")  # Enter goes to the reviewer
 
     def test_a_goal_in_checking_uses_the_same_words_under_requests(self):
-        self.hello("worker1")
-        self.hello("checker1")
+        self.hello("testing.worker1")
+        self.hello("testing.checker1")
         self.b.submit("direct goal", "p")
-        job = self.b.claim("worker1", "worker")
+        job = self.b.claim("testing.worker1", "worker")
         self.b.finish(job["id"], job["lease"], True, "ok", 0.1)
         self.assertIn("built; waits for a checker: direct goal", "\n".join(self.draw(150)[1]))
-        self.b.claim("checker1", "checker")
+        self.b.claim("testing.checker1", "checker")
         text = "\n".join(self.draw(150)[1])
         self.assertIn("built; checker1 is reviewing it: direct goal", text)
         self.assertNotIn("being checked", text)
