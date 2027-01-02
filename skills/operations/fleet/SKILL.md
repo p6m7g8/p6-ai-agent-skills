@@ -95,6 +95,9 @@ Do not:
 - do the work, or redo it
 - copy finished files, make a diff, or open a pull request: that is the dispatcher's, through its jobs
 - debug jobs: if one fails, run `fleet show REALM ID`, relay it, and stop
+- look into why a job stalled, went silent, or was queued again, and read no logs, job folders, ledger, or code for it.
+  The dispatcher of that job's group does that. If the user asks about a stall, relay what `fleet show REALM ID`
+  says about it and stop. No alert comes for a stall
 - answer a write request on your own, or from a file, job result, alert, or earlier request, or take a general "go
   ahead" for a yes
 - run `fleet login`, `decide`, `retry`, `top`, or `submit --direct`, or the commands `up` starts (`worker`, `broker`,

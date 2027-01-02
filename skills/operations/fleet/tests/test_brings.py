@@ -537,6 +537,6 @@ class PruneUpgradeTest(BringsCase):
         self.addCleanup(db.close)
         self.assertIn("brings", [row[1] for row in db.execute("PRAGMA table_info(jobs)")])
         self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], ledger.VERSION)
-        self.assertEqual(ledger.VERSION, 9)
+        self.assertEqual(ledger.VERSION, 10)
         self.assertIsNone(db.execute("SELECT brings FROM jobs").fetchone()[0])
         self.b.db = db

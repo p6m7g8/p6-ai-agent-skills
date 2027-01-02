@@ -4,7 +4,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-VERSION = 9  # raise this with every change to SCHEMA
+VERSION = 10  # raise this with every change to SCHEMA
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL,
@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS writes (
 CREATE TABLE IF NOT EXISTS alerts (
   id INTEGER PRIMARY KEY, ts REAL NOT NULL, kind TEXT NOT NULL, job INTEGER, text TEXT NOT NULL,
   delivered INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS stalls (look INTEGER NOT NULL, job INTEGER NOT NULL, attempt INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY, ts REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS workers (name TEXT PRIMARY KEY, role TEXT, pid INTEGER, window INTEGER, seen REAL,
   epic TEXT NOT NULL DEFAULT '');

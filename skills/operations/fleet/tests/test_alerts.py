@@ -397,7 +397,7 @@ class UpgradeTest(AlertCase):
         self.assertEqual(len(self.b.alerts()), 1)
 
     def test_an_empty_first_ledger_is_at_the_new_version(self):
-        self.assertEqual(ledger.VERSION, 9)
+        self.assertEqual(ledger.VERSION, 10)
         self.assertEqual(self.b.alerts(), [])
 
 
