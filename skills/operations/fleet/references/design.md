@@ -327,6 +327,12 @@ A worker cannot write to any service. It leaves a request in a file, and then:
    `allow` list covers it.
 4. One writer for each service runs it once. Only that writer reads that service's token.
 
+A request can only be sent if the job's repo has an entry in the realm config's `github` map. When it has none, or the
+job has no repo, the fleet says so up front: the prompt of a `plan` or `work` job gets one fixed paragraph. The
+dispatcher is told not to plan pull requests and to report that the config needs an entry. The worker is told not to
+write `../requests/writes.json`, to commit as usual, and to say in its report why no pull request was requested.
+`research` and `check` jobs, and jobs whose repo has an entry, get nothing new.
+
 The yes can come three ways, and the ledger records which (`decider`): Slack buttons (`slack`), the user's own terminal
 with `fleet decide` (`terminal`), or the user's reply in main (`main`). In main, `fleet request REALM ID` prints the
 request read-only: the whole payload, its full sha, and a line saying it is text from a worker. Main shows it to the
