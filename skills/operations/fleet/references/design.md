@@ -42,7 +42,11 @@ A running job is shown on its window's row only. Jobs with no window (queued, ch
 with no row, a failed one) are listed under JOBS with the reason they wait. A failed job leaves the screen 10 seconds
 after it failed, decided when the screen is drawn; `review` and `held` stay. `fleet status` (and the Slack
 `status`) prints the same view with every failed job, plus the finished jobs, and is the only one main reads.
-Live content fills the window and the help bar is on its last line. Long names wrap, never cut.
+Live content fills the window and the help bar is on its last line. Long window and job titles wrap, never cut; a
+nested `|_` row is one line, cut to fit the JOB column. When the window is too short for it all, a line says how many
+lines are out of sight above and/or below (blank padding is not counted). Every window and helper row can be selected
+with up/down, and a window row's selection covers its nested rows. Enter goes to the window of a row that has one and
+does nothing on a helper without one. A selected row taller than the room shows its start.
 
 REQUESTS lists the user's goals that have not ended, oldest first (by id), numbered, with when each came, its state
 (`planning now`, `waits for its N jobs, K ended`, `queued` or why it waits, `needs you: review`) and its title. A goal

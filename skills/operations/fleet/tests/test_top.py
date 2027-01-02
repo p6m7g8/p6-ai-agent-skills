@@ -114,7 +114,9 @@ class TopTest(RealmCase):
         self.assertEqual(top.render(self.realm, snap, 80)[1], [])
         lines = list(range(10))
         self.assertEqual(top.scroll(lines, 3, None, 12), (lines, None))
-        self.assertEqual(top.scroll(lines, 3, (6, 7), 6), ([0, 1, 2, 5, 6, 9], (4, 5)))
+        shown, row = top.scroll(lines, 3, (6, 7), 6)  # a note takes the place of a line, and says what is hidden
+        self.assertEqual((shown[:3], shown[4:], row), ([0, 1, 2], [6, 9], (4, 5)))
+        self.assertIn("3 more lines above and 2 more lines below", shown[3][1])
 
     def _set(self, b, job, **fields):
         cols = ", ".join(f"{k} = ?" for k in fields)
@@ -148,6 +150,7 @@ class TopTest(RealmCase):
         b.db.execute("UPDATE jobs SET parent = 999")  # planned jobs, not requests
         snap = top.snapshot(self.realm)
         lines, jobs, first = top.render(self.realm, snap, 88, height=20)
+        jobs = [j for j in jobs if j[3]]  # the helper rows can be selected too, but have no window to go to
         self.assertEqual(len(jobs), 12)
         for at, (job, start, stop, _) in enumerate(jobs):
             shown, row = top.scroll(lines, first, (start, stop), 20)

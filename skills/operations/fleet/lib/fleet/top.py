@@ -208,7 +208,7 @@ def snapshot(realm, now=None, is_alive=alive, cache=None) -> dict:
         role = KINDS[job["kind"]]
         job["label"] = "" if job["kind"] == "lookup" else launcher.model_label(realm, role, job["model"])
     helpers = [{"name": n, "state": helper_state(realm, n, is_alive), "job": busy.get(n, [None])[0], "label": "",
-                "epic": ""} for n in wanted(realm)]
+                "epic": "", "worker": n if n in opened else ""} for n in wanted(realm)]  # worker: its window, if any
     for helper in helpers:  # a helper's own job (the reader's lookup) is shown on its row
         helper["title"], helper["id"] = (helper["job"]["title"], helper["job"]["id"]) if helper["job"] else ("", None)
     skip = {h["name"] for h in helpers}  # a helper that also says hello as a worker has the one row
@@ -343,9 +343,11 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
     room = size - plen - JOB_MIN - 1  # what NOW may take, so that JOB keeps its least
     nw = min(max(map(len, said)), room, max(12, (size - plen) * 2 // 5)) if said and room >= 12 else 0  # NOW column
 
-    def entry(state, name, job=None, note="", since=None, select=None, now_text="", left="", tag=None):
+    def entry(state, name, job=None, note="", since=None, select=None, now_text="", left="", tag=None, goes=True,
+              one=False):
         """One table row: its state word, its name, and what it holds. A job may also come without a window. `tag`
-        is the (model, epic) of a row that has them: a cell of its own, or the start of the JOB text if narrow."""
+        is the (model, epic) of a row that has them: a cell of its own, or the start of the JOB text if narrow.
+        `goes` is whether Enter can go to its window; `one` cuts the row to one line instead of wrapping it."""
         job = job or {}
         why = f"[{clean(job['why'])}] " if job.get("why") else ""
         body = clean(job["note"] if job.get("note") else shown_title(job)) if job else note
@@ -364,12 +366,15 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
         text = f"{why}{epic}{body}"
         style = f"job:{state}:{len(head)}:{len(prefix)}:{len(why)}:{len(epic)}:{bad}"
         start, cut = len(lines), size - nw - 1 if nw else size
-        add(style, prefix + text, " " * look.width(prefix), "name", cut)
+        if one:
+            lines.append((style, fit(clean(prefix + text), cut)))
+        else:
+            add(style, prefix + text, " " * look.width(prefix), "name", cut)
         if nw and now_text:
             pad = fit(lines[start][1], cut)
             lines[start] = (f"{style}:{len(pad) + 1}", f"{pad} {fit(clean(now_text), nw).rstrip()}")
         if select is not None:
-            items.append((select, start, len(lines), True))
+            items.append((select, start, len(lines), goes))
 
     for row in rows:
         job = row["job"]
@@ -378,13 +383,15 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
               left=eta_of(job, now) if job and not status else "",
               tag=(row.get("label", ""), row.get("epic") or CENTRAL))
         for task in (job or {}).get("tasks", ()) if not status and row["state"] == "running" else ():
-            entry("child", "", note=f"  |_ {task['text']}", now_text=task["now"])
+            entry("child", "", note=f"  |_ {task['text']}", now_text=task["now"], one=True)
+        if items and items[-1][0] is row:  # the selection covers its nested rows, so they scroll with it
+            items[-1] = (*items[-1][:2], len(lines), items[-1][3])
     for helper in helpers:  # a helper's own job (the reader's lookup) is on its row; it runs no model
         job = helper.get("job")
         state = helper["state"] if not job or helper["state"] != "up" else job["state"]
         since = job["started"] if job and state in ("running", "stalled") else job and job["created"]
         entry(state, helper["name"], job, note=NOTES.get(helper["state"], ""), since=since, tag=("", CENTRAL),
-              now_text=job.get("now", "") if job else "")
+              now_text=job.get("now", "") if job else "", select=helper, goes=bool(helper["worker"]))
     if jobs:
         lines.append(("rule" if fancy else "title", look.rule("JOBS", width, fancy)))
     for job in jobs:
@@ -415,18 +422,46 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
     return [(style, fit(clean(text), size).rstrip()) for style, text in lines], items, first
 
 
+def more(above, below) -> tuple:
+    """The line that says how many body lines are out of sight, above and/or below."""
+    said = [f"{n} more line{'s' * (n != 1)} {word}" for n, word in ((above, "above"), (below, "below")) if n]
+    return "dim", " ... " + " and ".join(said)
+
+
 def scroll(lines, first, item, height):
-    """Drop body lines from the top until the selected row fits, keeping the header and the last (help) line.
+    """Drop body lines until the selected row fits, keeping the header and the last (help) line, and say how many
+    lines are out of sight: a line at the top and/or bottom of the body (one for both if there is room for one).
+    Blank padding does not count as hidden. A row taller than the room shows its start.
 
     item is the (start, stop) lines of the selected row, or None. Returns the lines and the selected (start, stop)."""
+    if height <= 0:
+        return [], None
     if len(lines) <= height:
         return lines, item
     head = min(first, max(0, height - 2))
-    room = max(1, height - head - 1)
-    start, stop = item or (first, first)
-    over = min(start - first, max(0, stop - first - room))
-    shown = lines[:head] + lines[first + over : min(first + over + room, len(lines) - 1)] + lines[-1:]
-    return shown, (start - over - first + head, stop - over - first + head)
+    avail = max(0, height - head - 1)
+    body = lines[first:-1]
+    while body and body[-1] == ("", ""):
+        body.pop()
+    start, stop = (item[0] - first, item[1] - first) if item else (0, 0)
+    if len(body) <= avail:  # only padding is cut
+        return lines[:head] + lines[first:first + avail] + lines[-1:], item and (start + head, stop + head)
+    # the first choice of (a line above, a line below, lines used) that agrees with what it then hides
+    for up, down, used in ((0, 0, 0), (1, 0, 1), (0, 1, 1), (1, 1, 2), (1, 1, 1)):
+        room = avail - used
+        over = min(start, max(0, stop - room), len(body) - room) if room > 0 else 0
+        if room > 0 and (over > 0) == bool(up) and (over + room < len(body)) == bool(down):
+            break
+    else:
+        up = down = used = 0
+        room = avail
+        over = min(start, max(0, stop - room), max(0, len(body) - room))
+    below = len(body) - over - room
+    merged = up and down and used == 1
+    shown = lines[:head] + [more(over, below if merged else 0)] * bool(up)
+    shown += lines[first + over:first + over + room] + [more(0, below)] * bool(down and not merged)
+    row = item and (start - over + head + up, min(stop - over, room) + head + up)
+    return shown + lines[-1:], row
 
 
 def run(realm, windows, every=5):
