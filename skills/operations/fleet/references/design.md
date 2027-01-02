@@ -67,7 +67,7 @@ shown `dead`, as it cannot write `stopped`; a pid reused by another program show
 
 A NOW column sits right of JOB: the tool a running Claude is using (name and a short hint of its input), else its
 latest words, cut to one line. It is dropped before JOB when the window is narrow. Subagents and background tasks
-that the Claude started and that still run appear right under its row as `|_ ` rows (the same ASCII in both modes)
+that the Claude started and that still run appear right under its row as `|_` rows (the same ASCII in both modes)
 and go when they end, and all go when the run ends. `activity.py` makes this: the runner feeds it each line of Claude's
 stream-json output, and it writes `jobs/ID.ATTEMPT.now` (mode 0600, replaced atomically, at most once a second, with
 a timer so the last state is not lost, removed when the run ends; `prune` would also remove it). It never raises into
@@ -135,7 +135,7 @@ each goal (round, and the jobs that came back), then only a quiet `thinking` lin
 the reply or tool inputs. One window runs up to 4 planning rounds at once (`launcher.PLAN_SLOTS`), each with its own
 claim, lease, heartbeat, box, and Claude, all under the window's one name, so `retire` refuses while any has a job. It
 has one `hello`, one `goodbye` (after every slot ended), one title, and one watch. Every line of a round is marked with
-its goal number (`#12 `) and each block is printed whole. If the broker retires the window, all slots end. If a slot
+its goal number (`#12`) and each block is printed whole. If the broker retires the window, all slots end. If a slot
 fails unexpectedly, all stop claiming, running plans finish, and the window ends with that error. Ctrl-C stops every
 Claude. Other roles run one job at a time. When the round ends it reads what the broker accepted from the ledger: the
 new jobs with their
