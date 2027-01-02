@@ -17,6 +17,7 @@ JOB_LIMIT = 30 * 60
 NOTES_LIMIT = 20_000
 STOP_WAIT = 15  # seconds a cut off run gets to end on SIGTERM; its sandbox program must kill all that is left
 FINISH_PAUSE, FINISH_FOR = 2, broker.LOST_AFTER  # how a result waits out a restarting broker
+GROUPS, GROUPS_LOCK, INTERRUPTED = set(), threading.Lock(), threading.Event()  # Claude process groups now running
 
 
 class BudgetStop(str):
@@ -335,6 +336,15 @@ def beating(ask, job, lost=lambda: None, every=20):
         over.set()
 
 
+def stop_groups():
+    """Stop every running Claude, and any started later. Each has its own session, so Ctrl-C does not reach it."""
+    with GROUPS_LOCK:
+        INTERRUPTED.set()
+        for pid in GROUPS:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pid, signal.SIGTERM)
+
+
 def run_claude(realm, job, box, ask, token):
     """Returns (ok, result, cost, session)."""
     web = job["kind"] == "research"
@@ -354,6 +364,10 @@ def run_claude(realm, job, box, ask, token):
             except ProcessLookupError:
                 pass
 
+        with GROUPS_LOCK:
+            GROUPS.add(proc.pid)
+            if INTERRUPTED.is_set():
+                stop()
         timer = threading.Timer(JOB_LIMIT, stop)
         timer.start()
         doing = activity.Tracker(box.with_suffix(box.suffix + ".now"), job["id"], job["attempt"])
@@ -363,18 +377,22 @@ def run_claude(realm, job, box, ask, token):
                 proc.stdin.write(prompt_for(realm, job, ask))
                 proc.stdin.close()
                 final = {}
-                feed = board.Thinking() if job["kind"] == "plan" else show
+                feed = board.Thinking(goal=job["id"]) if job["kind"] == "plan" else show
                 for line in proc.stdout:
                     doing.feed(line)  # for fleet top only; it never raises
                     final = feed(line) or final
                 proc.stdout.close()
                 proc.wait()
                 if job["kind"] == "plan":
-                    board.say(feed.summary())
+                    board.say(feed.summary(), job["id"])
         finally:
             timer.cancel()
             stop()
             doing.close()
+            with GROUPS_LOCK:
+                GROUPS.discard(proc.pid)
+    if INTERRUPTED.is_set():
+        raise KeyboardInterrupt  # the window was stopped: leave the job to its lease, as a Ctrl-C always did
     # No cost reported, as when Claude is killed: count the most it could have spent.
     cost, session = final.get("total_cost_usd", realm.job_budget_usd), final.get("session_id", "")
     if not final or final.get("is_error") or proc.returncode:
@@ -442,8 +460,55 @@ def step(realm, name, role, ask, token, wait=30, run=run_claude, save=handover.s
         else:
             print(f"=== #{job['id']} {state}  ${cost:.2f}", flush=True)
     except broker.Refused as exc:
-        print(f"=== #{job['id']} dropped: {clean(str(exc))}", flush=True)
+        gone = f"=== #{job['id']} dropped: {clean(str(exc))}"
+        board.say(gone, job["id"]) if plan else print(gone, flush=True)
     return job
+
+
+def turn(realm, name, role, ask, token, epic, halt):
+    """One slot: take and run jobs until told to stop or retired. Other errors go to the caller."""
+    while not halt.is_set():
+        with board.LOCK:  # slots share the terminal
+            launcher.announce(realm, name)  # every round: a job may have changed the title
+        try:
+            step(realm, name, role, ask, token, epic=epic)
+        except OSError:
+            halt.wait(2)  # broker restarting
+        except broker.Refused as exc:
+            halt.set()
+            if str(exc) != broker.RETIRED:
+                raise
+            print(f"{name}: retired by the scaler; ending", flush=True)
+
+
+def crowd(slots, halt):
+    """Run the slots in threads. A failed one halts the claiming; running plans finish, then the error is raised."""
+    errors = []
+
+    def run():
+        try:
+            slots()
+        except KeyboardInterrupt:
+            pass  # a stopped Claude; the window is ending
+        except Exception as exc:  # noqa: BLE001
+            halt.set()
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, daemon=True) for _ in range(launcher.PLAN_SLOTS)]
+    for one in threads:
+        one.start()
+    try:
+        for one in threads:
+            one.join()
+    except KeyboardInterrupt:
+        halt.set()
+        stop_groups()
+        end = time.monotonic() + 3
+        for one in threads:
+            one.join(max(0, end - time.monotonic()))  # a slot in a long claim is a daemon thread and is left
+        raise
+    if errors:
+        raise errors[0]
 
 
 def loop(realm, name, role, epic=""):
@@ -455,18 +520,11 @@ def loop(realm, name, role, epic=""):
     launcher.announce(realm, name)
     print(f"{realm.name} {name}: waiting for {role} jobs")
     watch = board.safely(board.watching, realm, role, epic)
+    halt = threading.Event()
+    INTERRUPTED.clear()
     try:
-        while True:
-            launcher.announce(realm, name)  # every round: a job may have changed the title
-            try:
-                step(realm, name, role, ask, token, epic=epic)
-            except OSError:
-                time.sleep(2)  # broker restarting
-            except broker.Refused as exc:
-                if str(exc) != broker.RETIRED:
-                    raise
-                print(f"{name}: retired by the scaler; ending", flush=True)
-                break
+        one = lambda: turn(realm, name, role, ask, token, epic, halt)  # noqa: E731
+        crowd(one, halt) if role == "dispatcher" else one()
     except KeyboardInterrupt:
         pass
     finally:

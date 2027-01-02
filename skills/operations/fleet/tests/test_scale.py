@@ -17,9 +17,12 @@ def realm_with(**more):
 
 
 class DecideTest(RealmCase):
-    def go(self, names, ready, live=(), busy=(), fresh=(), running=0, spent=0.0, **more):
-        got = scale.decide(realm_with(**more), names, set(live), set(busy), set(fresh), ready, running, spent)
+    def go(self, names, ready, live=(), busy=(), fresh=(), running=0, spent=0.0, late=(), **more):
+        got = scale.decide(realm_with(**more), names, set(live), busy if isinstance(busy, dict) else set(busy),
+                           set(fresh), ready, running, spent, set(late))
         return [name for name, _, _ in got]
+
+    FULL, LATE = {"dispatcher1": launcher.PLAN_SLOTS}, {("", "dispatcher")}
 
     BASE = ["top", "dispatcher1", "worker1", "checker1"]
 
@@ -34,11 +37,15 @@ class DecideTest(RealmCase):
         ready = {("", "checker"): [3], ("", "reader"): [2]}
         self.assertEqual(self.go(self.BASE, ready, live=["checker1"], busy=["checker1"]), ["checker2"])
 
-    def test_a_queued_goal_with_a_busy_dispatcher_opens_a_second_dispatcher(self):
-        got = self.go(self.BASE, {("", "dispatcher"): [1]}, live=["dispatcher1"], busy=["dispatcher1"])
-        self.assertEqual(got, ["dispatcher2"])
-        self.assertEqual(self.go(self.BASE, {("", "dispatcher"): [1]}, live=["dispatcher1"]), [])  # idle one
-        self.assertEqual(self.go(self.BASE, {("search", "dispatcher"): [1]}, live=["dispatcher1"]), [])  # closed
+    def test_a_second_dispatcher_opens_only_when_every_slot_is_full_and_a_goal_has_waited(self):
+        ready, live = {("", "dispatcher"): [1, 2, 3]}, ["dispatcher1"]  # only one opens, though many wait
+        self.assertEqual(self.go(self.BASE, ready, live=live, busy=self.FULL, late=self.LATE), ["dispatcher2"])
+        self.assertEqual(self.go(self.BASE, ready, live=live, busy=self.FULL), [])  # not waited long enough
+        one_free = {"dispatcher1": launcher.PLAN_SLOTS - 1}
+        self.assertEqual(self.go(self.BASE, ready, live=live, busy=one_free, late=self.LATE), [])  # a slot is free
+        self.assertEqual(self.go(self.BASE, ready, live=live, busy=self.FULL, fresh=["dispatcher2"],
+                                 late=self.LATE), [])  # one is still in its grace period
+        self.assertEqual(self.go(self.BASE, {("search", "dispatcher"): [1]}, live=live), [])  # closed group
 
     def test_a_dead_dispatcher_is_replaced_under_its_own_name(self):
         self.assertEqual(self.go(self.BASE, {("", "dispatcher"): [1]}), ["dispatcher1"])
@@ -46,16 +53,28 @@ class DecideTest(RealmCase):
     def test_dispatchers_count_toward_max_workers_over_all_groups(self):
         names = [*self.BASE, "search.dispatcher1", "search.dispatcher2"]
         live = ["dispatcher1", "search.dispatcher1", "search.dispatcher2"]
-        got = self.go(names, {("", "dispatcher"): [1]}, live=live, busy=live, max_workers=3)
+        full, ready = dict.fromkeys(live, launcher.PLAN_SLOTS), {("", "dispatcher"): [1]}
+        got = self.go(names, ready, live=live, busy=full, late=self.LATE, max_workers=3)
         self.assertEqual(got, [])  # three dispatchers already
-        self.assertEqual(self.go(names, {("", "dispatcher"): [1]}, live=live, busy=live, max_workers=4),
-                         ["dispatcher2"])
+        self.assertEqual(self.go(names, ready, live=live, busy=full, late=self.LATE, max_workers=4), ["dispatcher2"])
 
-    def test_a_dispatcher_must_fit_the_day_budget_like_any_window(self):
+    def test_the_budget_counts_each_running_plan_and_the_goals_free_slots_will_take(self):
         ready = {("", "dispatcher"): [1]}
-        kept = dict(live=["dispatcher1"], busy=["dispatcher1"], running=1, job_budget_usd=2.0, day_budget_usd=20.0)
-        self.assertEqual(self.go(self.BASE, ready, spent=10.0, **kept), ["dispatcher2"])
-        self.assertEqual(self.go(self.BASE, ready, spent=17.0, **kept), [])  # 17 + 2 x (1 running + 1 new) > 20
+        kept = dict(live=["dispatcher1"], busy=self.FULL, running=4, job_budget_usd=2.0, day_budget_usd=20.0,
+                    late=self.LATE)
+        self.assertEqual(self.go(self.BASE, ready, spent=10.0, **kept), ["dispatcher2"])  # 10 + 2 x (4 + 1) = 20
+        self.assertEqual(self.go(self.BASE, ready, spent=11.0, **kept), [])  # 4 running plans, not 1 window
+        more = dict(live=["dispatcher1", "worker1"], busy={"dispatcher1": 2, "worker1": 1}, running=3,
+                    job_budget_usd=2.0, day_budget_usd=20.0)
+        ready = {("", "dispatcher"): [1, 2, 3], ("", "worker"): [4]}  # two of the goals fill the two free slots
+        self.assertEqual(self.go(self.BASE, ready, spent=8.0, **more), ["worker2"])  # 8 + 2 x (3 + 2 + 1) = 20
+        self.assertEqual(self.go(self.BASE, ready, spent=9.0, **more), [])
+
+    def test_a_group_with_only_dead_dispatchers_gets_one_at_once_without_waiting(self):
+        self.assertEqual(self.go(self.BASE, {("", "dispatcher"): [1, 2, 3]}), ["dispatcher1"])
+        self.assertEqual(self.go(self.BASE, {("", "dispatcher"): [1]}, fresh=["dispatcher1"]), [])
+        self.assertEqual(self.go(self.BASE, {("", "dispatcher"): [1]}, live=["dispatcher1"], busy=self.FULL,
+                                 late=self.LATE, max_workers=1), [])  # max_workers holds
 
     def test_two_dispatchers_get_their_own_titles(self):
         self.assertEqual(launcher.window_title(realm_with(), "search.dispatcher2"),
@@ -183,7 +202,7 @@ class ReadTest(RealmCase):
         b.hello("worker2", "worker", DEAD)
         ready, busy, live, running, spent = scale.read(self.realm)
         self.assertEqual(len(ready[("", "worker")]), 206)
-        self.assertEqual((live, running, busy), ({"worker1"}, 0, set()))
+        self.assertEqual((live, running, busy), ({"worker1"}, 0, {}))
 
 
 class LastWorkTest(RealmCase):
@@ -562,3 +581,44 @@ class CloseTest(RealmCase):
         self.assertEqual(len(opens), 6)  # three windows for each of two bursts, and no more
         self.assertEqual(len(closes), len(opens))
         self.assertEqual(sorted(self.windows.all()), ["checker1", "dispatcher1", "worker1"])
+
+    def dispatchers(self, ready, busy, extra=True):
+        self.windows._save({"dispatcher1": 1, "worker1": 3, **({"dispatcher2": 2} if extra else {})})
+        self.windows._save(["dispatcher2"] if extra else [], self.windows.marks)
+        live = set(self.windows.all())
+        self.seen = ({("", "dispatcher"): ready} if ready else {}, busy, live, sum(busy.values()), 0.0)
+
+    def test_a_ready_goal_waits_more_than_the_limit_before_one_more_dispatcher_and_the_clock_forgets_it(self):
+        self.dispatchers([1], {"dispatcher1": launcher.PLAN_SLOTS}, extra=False)
+        self.step(1000)
+        self.step(1000 + scale.SLOT_WAIT)
+        self.assertEqual(self.calls, [])
+        self.step(1000 + scale.SLOT_WAIT + 1)
+        self.assertEqual(sorted(self.windows.all()), ["dispatcher1", "dispatcher2", "worker1"])
+        self.assertEqual(self.said, ["scaler opened dispatcher2: 1 ready dispatcher jobs, 0 idle"])
+        self.dispatchers([], {}, extra=False)
+        self.step(2000)
+        self.assertEqual(self.mem["ready"], {})  # no longer ready: forgotten
+
+    def test_an_extra_with_a_plan_still_running_does_not_close_and_an_idle_one_does(self):
+        self.dispatchers([], {"dispatcher2": 1})
+        self.step(1000)
+        self.step(1000 + scale.IDLE_AFTER + 10)
+        self.assertEqual((self.closed(), self.retired), ([], []))
+        self.dispatchers([], {})
+        self.step(2000)
+        self.step(2000 + scale.IDLE_AFTER)
+        self.assertEqual(self.retired, ["dispatcher2"])
+        self.assertEqual(len(self.closed()), 1)
+
+    def test_a_goal_that_waits_for_its_jobs_is_not_ready_and_opens_nothing(self):
+        b = broker.Broker(self.realm)
+        self.addCleanup(b.db.close)
+        goal, job = b.submit("g", "x", kind="plan"), b.submit("w", "x")
+        b.db.execute("UPDATE jobs SET parent = ? WHERE id = ?", (goal, job))
+        ready, busy, live, _, _ = scale.read(self.realm, is_alive=lambda pid: True)
+        self.assertNotIn(("", "dispatcher"), ready)
+        self.assertEqual(scale.wait_clock({}, ready, 5), set())
+        late, full = {("", "dispatcher")}, {"dispatcher1": launcher.PLAN_SLOTS}
+        opens = scale.decide(self.realm, ["dispatcher1"], {"dispatcher1"}, full, set(), ready, 4, 0.0, late)
+        self.assertEqual([n for n, _, _ in opens if "dispatcher" in n], [])

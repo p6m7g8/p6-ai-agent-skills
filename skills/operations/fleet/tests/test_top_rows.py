@@ -141,3 +141,15 @@ class RowsTest(RealmCase):
             for fancy in (False, True):
                 for _, text in top.render(self.realm, snap, width, fancy=fancy, height=25)[0]:
                     self.assertLessEqual(look.width(text), width - 1, text)
+
+    def test_a_dispatcher_with_several_plans_has_one_row_for_each(self):
+        b = broker.Broker(self.realm)
+        self.addCleanup(b.db.close)
+        b.hello("dispatcher1", "dispatcher", 1)
+        goals = [b.submit(f"goal {n}", "p", kind="plan") for n in (1, 2)]
+        b.db.execute("UPDATE jobs SET state = 'running', worker = 'dispatcher1', started = ?, beat = ?",
+                     (time.time(), time.time()))
+        snap = top.snapshot(self.realm, is_alive=lambda pid: True)
+        rows = [(r["name"], r["id"], r["state"]) for r in snap["rows"] if r["name"] == "dispatcher1"]
+        self.assertEqual(rows, [("dispatcher1", g, "running") for g in goals])
+        self.assertEqual(snap["workers"][0]["state"], " ".join(f"#{g}" for g in goals))

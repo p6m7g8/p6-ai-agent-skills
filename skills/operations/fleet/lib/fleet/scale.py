@@ -1,5 +1,6 @@
 """Opens more dispatcher, worker, and checker windows when ready jobs wait, and closes the ones it opened when they
 have been idle for a while. Plain code decides; it reads the ledger, and changes only windows and their marks."""
+import collections
 import sqlite3
 import subprocess
 import time
@@ -11,22 +12,37 @@ EVERY = 10  # seconds between rounds; also how soon this notices that the broker
 GRACE = 60  # seconds a new window may take to say hello; until then it counts as present
 FIRST_WAIT, LAST_WAIT = 60, 900  # seconds to wait after a failed open, doubling up to the last
 IDLE_AFTER = 10 * 60  # seconds a window the scaler opened must be seen without a job before it may close
+SLOT_WAIT = 120  # seconds a ready goal may wait with every planning slot full before one more dispatcher opens
 ROLES = ("dispatcher", "worker", "checker")
 
 
-def decide(realm, names, live, busy, fresh, ready, running, spent):
+def decide(realm, names, live, busy, fresh, ready, running, spent, late=()):
     """The windows to open, as (name, command, why). `fresh` are windows opened lately that have not said hello;
-    `ready` is {(epic, role): [ids of ready jobs, oldest first]}."""
-    names, made, idle = set(names), set(), live - busy
+    `ready` is {(epic, role): [ids of ready jobs, oldest first]}; `busy` is {worker: running jobs}. `late` are the
+    (epic, role) keys with a ready goal that has waited for a planning slot longer than SLOT_WAIT."""
+    names, made = set(names), set()
+    load = busy if isinstance(busy, dict) else dict.fromkeys(busy, 1)  # running jobs of each worker
+    idle = live - set(load)
     groups = {launcher.group_of(n) for n in names if launcher.role_of(n) in ROLES}
 
     def mine(pool, group, role):
         return {n for n in pool if launcher.group_of(n) == group and launcher.role_of(n) == role}
 
-    need = {k: len(v) - len(mine(idle, *k)) - len(mine(fresh, *k)) for k, v in ready.items()
-            if k[0] in groups and k[1] in ROLES}
+    def free(key):  # planning slots not in use in live dispatchers
+        return sum(max(0, launcher.PLAN_SLOTS - load.get(n, 0)) for n in mine(live, *key))
+
+    def missing(key, jobs):
+        if key[1] != "dispatcher":
+            return len(jobs) - len(mine(idle, *key)) - len(mine(fresh, *key))
+        if mine(fresh, *key):
+            return 0
+        # a dead group is replaced at once; a group with every slot full only when goals have waited long
+        return int(not mine(live, *key) or (key in late and not free(key)))
+
+    need = {k: missing(k, v) for k, v in ready.items() if k[0] in groups and k[1] in ROLES}
     need = {k: n for k, n in need.items() if n > 0}
-    busy_now = running + len(fresh) + sum(len(mine(idle, *k)) for k in ready if k[1] in ROLES)
+    busy_now = running + len(fresh) + sum(min(len(v), free(k)) if k[1] == "dispatcher" else len(mine(idle, *k))
+                                          for k, v in ready.items() if k[1] in ROLES)
     opens = []
     while need:
         key = min(need, key=lambda k: (bool(mine(live | fresh | made, *k)), ready[k][0]))
@@ -119,9 +135,9 @@ def read(realm, is_alive=top.alive):
             role = KINDS[job["kind"]]
             if role in ROLES and not ledger.waiting_for(db, job, realm.day_budget_usd):
                 ready.setdefault((job["epic"], role), []).append(job["id"])
-        busy = [r[0] for r in db.execute("SELECT worker FROM jobs WHERE state = 'running'")]
+        busy = collections.Counter(r[0] for r in db.execute("SELECT worker FROM jobs WHERE state = 'running'"))
         live = {r[0] for r in db.execute("SELECT name, pid FROM workers") if is_alive(r[1])}
-        return ready, set(busy), live, len(busy), ledger.spent_today(db)
+        return ready, busy, live, sum(busy.values()), ledger.spent_today(db)
     finally:
         db.close()
 
@@ -137,6 +153,17 @@ def track(waiting, names, live, now):
     for name in names - live:
         waiting.setdefault(name, now)
     return {n for n, since in waiting.items() if now - since < GRACE}
+
+
+def wait_clock(first, ready, now):
+    """Keys (epic, role) with a ready goal first seen over SLOT_WAIT ago; goals no longer ready are forgotten."""
+    goals = {g: k for k, v in ready.items() if k[1] == "dispatcher" for g in v}
+    for goal in list(first):
+        if goal not in goals:
+            del first[goal]
+    for goal in goals:
+        first.setdefault(goal, now)
+    return {goals[g] for g, since in first.items() if now - since > SLOT_WAIT}
 
 
 def back_off(mem, now, say, what, name, exc, prefix=""):
@@ -163,7 +190,8 @@ def step(realm, windows, mem, say, now=None, look=read, retire=None, worked=last
         tracked = {n for n in names if launcher.role_of(n) in ROLES}
         fresh = track(mem["waiting"], tracked, live, now)
         opened, idle = set(), mem.setdefault("idle", {})
-        opens = [] if now < mem["until"] else decide(realm, names, live, busy, fresh, ready, running, spent)
+        late = wait_clock(mem.setdefault("ready", {}), ready, now)
+        opens = [] if now < mem["until"] else decide(realm, names, live, busy, fresh, ready, running, spent, late)
         for name, command, why in opens:
             try:  # a new name is an extra; a dead window replaced under its name keeps what it was
                 windows.open(name, command, extra=name in marks or name not in names)

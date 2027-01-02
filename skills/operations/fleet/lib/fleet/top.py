@@ -186,11 +186,15 @@ def snapshot(realm, now=None, is_alive=alive, cache=None) -> dict:
         silent = now - (job["beat"] or now) > STALL
         if job["state"] == "running" and (dead or silent):
             job["state"] = "stalled"
-    busy = {j["worker"]: j for j in jobs if j["state"] in ("running", "stalled")}
+    busy = {}
+    for job in sorted(jobs, key=lambda j: j["id"]):  # a dispatcher may run several plans
+        if job["state"] in ("running", "stalled"):
+            busy.setdefault(job["worker"], []).append(job)
     opened = windows_of(realm)
     for worker in workers:
         name = worker["name"]
-        worker["state"] = "lost" if not up[name] else f"#{busy[name]['id']}" if name in busy else "idle"
+        held = " ".join(f"#{j['id']}" for j in busy.get(name, ()))
+        worker["state"] = "lost" if not up[name] else held or "idle"
     roles = {(w["epic"], w["role"]) for w in workers if w["state"] != "lost"}
     workers = [w for w in workers if w["state"] != "lost" or w["name"] in opened or w["name"] in holders]
     for job in jobs:
@@ -203,7 +207,7 @@ def snapshot(realm, now=None, is_alive=alive, cache=None) -> dict:
     for job in jobs:  # the model that ran it, else the one that will; a lookup runs no model
         role = KINDS[job["kind"]]
         job["label"] = "" if job["kind"] == "lookup" else launcher.model_label(realm, role, job["model"])
-    helpers = [{"name": n, "state": helper_state(realm, n, is_alive), "job": busy.get(n), "label": "",
+    helpers = [{"name": n, "state": helper_state(realm, n, is_alive), "job": busy.get(n, [None])[0], "label": "",
                 "epic": ""} for n in wanted(realm)]
     for helper in helpers:  # a helper's own job (the reader's lookup) is shown on its row
         helper["title"], helper["id"] = (helper["job"]["title"], helper["job"]["id"]) if helper["job"] else ("", None)
@@ -214,7 +218,8 @@ def snapshot(realm, now=None, is_alive=alive, cache=None) -> dict:
 
 
 def window_rows(realm, opened, workers, busy, now, skip=()) -> list:
-    """One row for each window, and for each live worker that has none. `job` is the one it is running."""
+    """One row for each window, and for each live worker that has none. `job` is the one it is running; a
+    window that runs several has one row for each, all with its name, so sorting cannot part a job from its window."""
     try:
         young = now - (realm.state / "windows.json").stat().st_mtime < GRACE
     except OSError:
@@ -222,7 +227,7 @@ def window_rows(realm, opened, workers, busy, now, skip=()) -> list:
     have = {w["name"]: w for w in workers}
     rows = []
     for name in sorted({*opened, *have} - set(skip), key=lambda n: (KIND_ORDER.get(launcher.role_of(n), 9), n)):
-        worker, job = have.get(name), busy.get(name)
+        worker = have.get(name)
         if name == "top":
             state = "up"
         elif worker is None:
@@ -230,12 +235,14 @@ def window_rows(realm, opened, workers, busy, now, skip=()) -> list:
         elif worker["state"] == "lost":
             state = "lost"
         else:
-            state = job["state"] if job else "idle"
+            state = "idle"
         role = launcher.role_of(name)
-        label = launcher.model_label(realm, role, job["model"] if job else "") if role != "reader" else ""
-        rows.append({"name": name, "worker": name, "state": state, "job": job, "title": job["title"] if job else "",
-                     "id": job["id"] if job else None, "label": label,
-                     "epic": worker["epic"] if worker else "" if name == "top" else launcher.group_of(name)})
+        for job in busy.get(name, [None]):
+            label = launcher.model_label(realm, role, job["model"] if job else "") if role != "reader" else ""
+            shown = job["state"] if job and state == "idle" else state
+            rows.append({"name": name, "worker": name, "state": shown, "job": job, "label": label,
+                         "title": job["title"] if job else "", "id": job["id"] if job else None,
+                         "epic": worker["epic"] if worker else "" if name == "top" else launcher.group_of(name)})
     return rows
 
 

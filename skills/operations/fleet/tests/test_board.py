@@ -55,7 +55,7 @@ class BoardTest(RealmCase):
         self.assertIn(f"round 2 of {broker.MAX_ROUNDS}", text)
         self.assertIn("came back: #2 work     done      Add the view", text)
         self.assertIn("report   $0.31", text)
-        self.assertIn("    All done.\n    Nothing open.", text)
+        self.assertIn("#1     All done.\n#1     Nothing open.", text)
         self.assertNotIn('{"report"', text)
 
     def test_a_refused_plan_shows_its_reason(self):

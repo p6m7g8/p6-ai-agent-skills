@@ -128,7 +128,13 @@ may be private or written by strangers, so its web questions are then `held` eve
 
 The dispatcher's window shows job control, not the model's transcript (`lib/fleet/board.py`). It prints a header for
 each goal (round, and the jobs that came back), then only a quiet `thinking` line with the time and step count, never
-the reply or tool inputs. When the round ends it reads what the broker accepted from the ledger: the new jobs with their
+the reply or tool inputs. One window runs up to 4 planning rounds at once (`launcher.PLAN_SLOTS`), each with its own
+claim, lease, heartbeat, box, and Claude, all under the window's one name, so `retire` refuses while any has a job. It
+has one `hello`, one `goodbye` (after every slot ended), one title, and one watch. Every line of a round is marked with
+its goal number (`#12 `) and each block is printed whole. If the broker retires the window, all slots end. If a slot
+fails unexpectedly, all stop claiming, running plans finish, and the window ends with that error. Ctrl-C stops every
+Claude. Other roles run one job at a time. When the round ends it reads what the broker accepted from the ledger: the
+new jobs with their
 real ids, states, and needs, or the report, or why the plan was refused. While its goals' jobs run, a thread reads the
 ledger read only and prints one line for each state change, with the exact `fleet accept`, `cancel`, `show`, or
 `decide` command, for a person watching the window (main does not relay it). The watch follows the open goals of its
@@ -147,7 +153,7 @@ fleet submit p6 "Search" "Build ..." --epic search
 ```
 
 `fleet submit` gives the goal to a dispatcher. `--direct` skips it for one plain job outside any epic. The broker refuses
-direct work in an epic. A goal has one dispatcher at a time; an epic may have several (see Scaling).
+direct work in an epic. A goal has one planning round at a time, and any dispatcher of its group may take the next.
 
 Each window is titled `REALM (role) N [model/effort]`, for example `p6 (worker) 1 [sonnet-5-5/high]`. A window in an
 epic
@@ -170,13 +176,20 @@ and opens more dispatchers, workers, and checkers when ready jobs wait. Plain co
 - It works per group (epic, or none) and role, and only in a group that already has windows. It never reopens a group
   closed by
   `fleet down --epic`.
-- A dispatcher window is opened when ready goals (kind `plan`) wait and no dispatcher in that group is idle. A goal that
-  waits for its own jobs is not ready. Two dispatchers in one group are safe: the broker gives each goal to one of them
-  at a time through its lease, and each window is titled by its own number (`board.py` is read-only and keeps no shared
-  state).
+- A dispatcher plans up to 4 goals at once. Plans usually take 30 to 90 seconds, so 4 slots clear a burst, and 120
+  seconds (`SLOT_WAIT`) is longer than one plan, so the slots are really full. Contention in a group means: every live
+  dispatcher has all 4 slots in use, none is in its grace period, and a ready goal has waited over 120 seconds. Only
+  then it opens ONE more dispatcher for the group in that round. A goal that waits for its own jobs is not ready, is no
+  load, and never counts as waiting. The wait is measured from when the scaler first saw the goal ready, kept in memory,
+  forgotten when the goal is not ready, and started again by a restart (the safe side). A group whose dispatchers are
+  all dead, with a ready goal, gets its window back at once under its own name. Two dispatchers in one group are safe:
+  the broker gives each goal to one of them at a time through its lease, and each window is titled by its own number
+  (`board.py` is read-only and keeps no shared state).
 - `max_workers` for each role (dispatchers included, over all groups) and the day budget are the ceiling. It opens a
   window only if spent today plus
   `job_budget_usd` for each running job, each idle window with work, and each new window fits.
+  For dispatchers it counts each running plan, not each window, and the ready goals that free slots of live
+  dispatchers are about to take (at most the free slots).
 - A window with no live worker is replaced under its own name. A new window has 60 seconds to say hello.
 - If opening fails, it waits longer before it opens again, and notes it once. `windows.hold` keeps `up`, `down`, and
   it apart.
@@ -188,7 +201,9 @@ and opens more dispatchers, workers, and checkers when ready jobs wait. Plain co
   and any close remove the mark. A dead window the scaler replaces under its name stays what it was.
 - An extra closes after 10 minutes (`IDLE_AFTER`) in which the scaler saw it without a job. A job resets the time, and
   so does recent work in the ledger, for a job too short for two rounds to see. After a restart the time starts again.
-  An extra with no live worker closes after the same time, as it takes up a place under `max_workers`.
+  An extra with no live worker closes after the same time, as it takes up a place under `max_workers`. An extra
+  dispatcher that keeps getting goals is not idle, so it stays until it has had none for the idle time. It never closes
+  while a plan runs in it, as `retire` refuses.
 - It never closes below what the user started: the windows with no mark, for each group and role, and a dead one of
   them does not count as live. It does not close in a group and role that has ready jobs, in a window's grace period,
   or in a round that opened a window for that group and role. It closes at most one for each group and role in a round,

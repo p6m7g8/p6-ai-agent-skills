@@ -9,7 +9,10 @@ from .handover import clean
 LOCK = threading.Lock()
 
 
-def say(text):
+def say(text, goal=None):
+    """One whole block; with a goal, every line carries its number."""
+    if goal is not None:
+        text = "\n".join(f"#{int(goal)} {line}" for line in text.splitlines() if line.strip())
     with LOCK:  # the watcher thread and the runner both print here, one whole block at a time
         print(text, flush=True)
 
@@ -72,7 +75,7 @@ def opened(realm, job) -> set:
         found = children(db, job["id"])
     finally:
         db.close()
-    say("\n".join(header(job, found)))
+    say("\n".join(header(job, found)), job["id"])
     return {row["id"] for row in found}
 
 
@@ -101,14 +104,14 @@ def closed(realm, job, before, cost):
         lines = outcome(db, realm, job["id"], before, cost)
     finally:
         db.close()
-    say("\n".join(line for line in lines if line.strip()))
+    say("\n".join(line for line in lines if line.strip()), job["id"])
 
 
 class Thinking:
     """Stands in for the raw transcript: counts the steps and now and then says it is still working."""
 
-    def __init__(self, every=30, clock=time.monotonic):
-        self.every, self.clock, self.steps = every, clock, 0
+    def __init__(self, every=30, clock=time.monotonic, goal=None):
+        self.every, self.clock, self.steps, self.goal = every, clock, 0, goal
         self.began = self.last = clock()
 
     def __call__(self, line) -> dict:
@@ -123,7 +126,7 @@ class Thinking:
             self.steps += sum(1 for p in parts if isinstance(p, dict) and p.get("type") == "tool_use")
             if self.clock() - self.last >= self.every:
                 self.last = self.clock()
-                say(self.summary())
+                say(self.summary(), self.goal)
         return event if event.get("type") == "result" else {}
 
     def summary(self) -> str:

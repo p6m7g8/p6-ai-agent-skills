@@ -96,6 +96,9 @@ def mark_lock(hold, text):
         pass
 
 
+PLAN_SLOTS = 4  # planning rounds one dispatcher window runs at once; plans take 30 to 90 seconds
+
+
 def role_of(name) -> str:
     return name.split(".")[-1].rstrip("0123456789")
 
