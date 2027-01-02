@@ -5,7 +5,7 @@ import sqlite3
 import subprocess
 import time
 
-from . import broker, launcher, ledger, top
+from . import broker, launcher, ledger, top, update
 from .broker import KINDS
 
 EVERY = 10  # seconds between rounds; also how soon this notices that the broker has ended
@@ -15,6 +15,7 @@ IDLE_AFTER = 10 * 60  # seconds a window the scaler opened must be seen without 
 SLOT_WAIT = 120  # seconds a ready goal may wait with every planning slot full before one more dispatcher opens
 MAX_GLOBAL = 2  # global dispatcher windows at most; they are not counted in max_workers
 ROLES = ("dispatcher", "worker", "checker")
+UPDATE_EVERY = 15 * 60  # seconds between starts of the updater, when the realm turns it on
 
 
 def decide(realm, names, live, busy, fresh, ready, running, spent, late=(), closed=()):
@@ -261,10 +262,19 @@ def step(realm, windows, mem, say, now=None, look=read, retire=None, worked=last
             say(f"scaler closed {name}: {why}")
 
 
+def start_update(realm, mem, now):
+    """Start the updater detached about every UPDATE_EVERY seconds. It never waits or fails; poll reaps the child."""
+    child = mem.get("updater")
+    if realm.update and now >= mem.get("update_at", 0) and not (child and child.poll() is None):
+        mem["update_at"], mem["updater"] = now + UPDATE_EVERY, update.spawn(realm, mem["sha"])
+
+
 def loop(realm):
     """Ends when the broker does."""
     windows, mem = launcher.Windows(realm), {"waiting": {}, "until": 0, "wait": FIRST_WAIT, "failed": False}
+    mem["sha"] = update.checkout_sha()  # the commit this scaler runs
     while True:
+        start_update(realm, mem, time.monotonic())
         try:
             step(realm, windows, mem, lambda text: broker.call(realm.socket, "note", text=text))
             broker.call(realm.socket, "untold")
