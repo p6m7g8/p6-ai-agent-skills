@@ -18,8 +18,19 @@ class ConfigTest(RealmCase):
         self.bad(name="a b")
         self.bad(surprise=1)
         self.bad(max_workers=50)
+        self.bad(max_workers=17)
+        self.bad(max_workers=0)
+        self.bad(max_workers=2.5)
+        self.bad(max_workers="3")
         self.bad(domains=["*.example.com"])
         self.bad(job_budget_usd=0)
+
+    def test_max_workers_allows_1_to_16(self):
+        self.assertEqual(config.parse({**RAW, "max_workers": 16}).max_workers, 16)
+        self.assertEqual(config.parse({**RAW, "max_workers": 1}).max_workers, 1)
+        self.assertEqual(config.parse(RAW).max_workers, 3)
+        with self.assertRaisesRegex(config.ConfigError, "1 to 16"):
+            config.parse({**RAW, "max_workers": 17})
 
     def test_efforts_are_optional_and_checked(self):
         self.assertEqual(self.realm.efforts, {})
