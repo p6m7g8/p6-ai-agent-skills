@@ -278,6 +278,22 @@ at start and before every job round, and `top` does so before curses starts. Onl
 `high`, `xhigh`, or `max`, and a job run by that role passes it to Claude as `--effort`. A role without an entry passes
 no flag, so Claude uses its own default.
 
+### Window colors
+
+Each group (the main group or an epic) has a slot, and the slot gives the group its color family. Slot 0 is the main
+group, and its family starts from the realm's `color`. Each epic takes the lowest free slot from 1, kept in
+`slots.json` in the realm's state folder and changed only under `Windows.hold()`. A group keeps its slot while any of
+its windows is open, so a window the scaler adds gets the group's color. Each later slot turns the hue by the golden
+angle (137.5 degrees) and has at least 70% color and brightness 0.3, so a black or gray base still gives every epic a
+hue. Each role is a shade of the family: `colors.SHADES` (top, dispatcher, worker, checker) is the one table to
+extend. A role not in it gets a stable shade from a hash of its name. The worker shade is the base color, and the
+others are 0.45, 0.7, and 1.4 times its brightness.
+
+Every background is kept dark enough for white text, a contrast of at least 7:1 (`colors.LUMINANCE`). A configured
+`color` that is brighter than this (for example white) is darkened, and one darker than brightness 0.15 (black) is
+lifted, so its roles can differ. `fleet top` keeps its own palette. The colors were not seen in a real iTerm window.
+Placing each group on its own desktop is not part of this.
+
 ## Scaling
 
 `fleet up REALM` starts only the global control and dispatcher. With `--epic NAME` it also opens that epic's control,

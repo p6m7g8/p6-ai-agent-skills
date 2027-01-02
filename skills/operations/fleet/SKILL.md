@@ -54,6 +54,10 @@ budget. An epic's dispatcher plans up to 4 goals at once, and another opens only
 goal has waited over 120 seconds. The scaler closes what it opened: after its grace period when its epic has no open
 job, else after 10 idle minutes, and never a window with a job or one a person started.
 
+Colors: each group (the main one, and each epic) has its own color family from the realm's `color`, and each role its
+own shade. Windows stay dark enough for white text, so a very bright `color` is darkened. A realm with no `color`, or
+one `color`, needs no change.
+
 `fleet top REALM` and `fleet decide` are tools for people, as is `--direct`, which sends one job to a worker of an epic
 with no dispatcher. Main uses none of them.
 

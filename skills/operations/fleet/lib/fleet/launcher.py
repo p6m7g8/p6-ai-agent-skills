@@ -1,6 +1,7 @@
 """Opens, focuses, and closes the fleet's own iTerm windows. Nothing else here uses osascript."""
 import contextlib
 import fcntl
+import itertools
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import colors
 from .handover import clean
 
 BIN = Path(__file__).resolve().parents[2] / "bin/fleet"
@@ -147,6 +149,7 @@ class Windows:
     def __init__(self, realm, run=osascript):
         self.realm, self.run, self.path = realm, run, realm.state / "windows.json"
         self.marks = realm.state / "extras.json"
+        self.slots = realm.state / "slots.json"
         self.depth = 0
 
     @contextlib.contextmanager
@@ -212,12 +215,32 @@ class Windows:
         with self.hold():
             self._mark(drop=names)
 
+    def slot(self, group) -> int:
+        """The color slot of a group: 0 for the main group, else the lowest free one from 1.
+
+        A group keeps its slot while any of its windows is open. Call it only while holding `hold()`."""
+        if not group:
+            return 0
+        try:
+            found = json.loads(self.slots.read_text())
+        except (FileNotFoundError, ValueError):
+            found = {}
+        open_now = {group_of(n) for n in self.all()}
+        found = found if isinstance(found, dict) else {}
+        slots = {g: s for g, s in found.items() if isinstance(s, int) and g in open_now}
+        if group not in slots:
+            slots[group] = next(n for n in itertools.count(1) if n not in slots.values())
+        if slots != found:
+            self._save(slots, self.slots)
+        return slots[group]
+
     def open(self, name, command, extra=False):
         """Open a window. Only an `extra` one is marked for the scaler to close; any other drops an old mark."""
         if not SAFE.fullmatch(command) or not SAFE.fullmatch(name):
             raise ValueError("window commands may hold only plain words and paths")
         with self.hold():
-            window = int(self.run(OPEN, window_title(self.realm, name), "exec " + command, *self.realm.color))
+            color = colors.pick(self.realm.color, self.slot(group_of(name)), role_of(name))
+            window = int(self.run(OPEN, window_title(self.realm, name), "exec " + command, *color))
             self._save({**self.all(), name: window})
             self._mark(add=[name] if extra else (), drop=() if extra else [name])
         return window
