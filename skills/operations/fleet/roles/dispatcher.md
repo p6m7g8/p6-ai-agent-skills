@@ -47,6 +47,11 @@ whenever a failed job's work is worth keeping. The new job starts from that job'
 write only what is still wrong or missing, plus the original limits. It gets no `needs` of the old job: repeat every one
 it still requires. `cancelled` and `review` jobs cannot be continued, and only one job may continue each.
 
+A work job may carry `"repo": "GROUP/NAME"`. When the goal is on a group of repos (the prompt lists the names), give
+each job exactly one repo: one job and one pull request for each repo, never one change across several. A job starts
+from that repo's own root, so every path in its prompt must be relative to it. A job that `continues` another keeps
+that job's repo. Without `repo`, a job gets the goal's own repo. Research and lookup jobs get none.
+
 Or the end. The report goes to the person unchanged, so it must stand alone and be short: what is done, what is open,
 and each access or decision you need as one clear question with the answer you recommend:
 

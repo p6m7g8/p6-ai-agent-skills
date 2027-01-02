@@ -5,6 +5,7 @@ import os
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -173,6 +174,38 @@ def put_before(realm, box, old) -> bool:
         return False
 
 
+def members(realm, repo) -> list:
+    """The repos of a group, as `group/NAME`, sorted. A repo that is no group has none."""
+    return sorted(name for name in realm.repos if repo and name.startswith(repo + "/"))
+
+
+def plain_group(realm, repo) -> bool:
+    """A group whose own folder is not a git repository. Nothing in it is run."""
+    return bool(members(realm, repo)) and not os.path.lexists(os.path.join(realm.repos[repo], ".git"))
+
+
+def look_at_members(realm, repo, work) -> list:
+    """Put the published files of each member in work/NAME, with no .git. Returns the members that have none.
+    With no work folder, it only finds those."""
+    left = []
+    for name in members(realm, repo):
+        with tempfile.TemporaryDirectory(prefix="fleet-look") as tmp:
+            try:
+                quiet_git(tmp, "init", "-q")
+                quiet_git(tmp, "-c", "fetch.fsckObjects=true", "fetch", "-q", "--no-tags", realm.repos[name],
+                          f"{change.PUBLISHED}:refs/heads/published")
+            except handover.HandoverError:
+                left.append(name)
+                continue
+            if work is None:
+                continue
+            dest = work / name[len(repo) + 1:]
+            dest.mkdir()
+            quiet_git(tmp, "read-tree", "published")
+            quiet_git(tmp, "checkout-index", "-a", GIT_WORK_TREE=str(dest))
+    return left
+
+
 def fill(realm, job, box, ask, save=handover.save):
     """Put the starting files in the box: a clone of the repo, or the work to be checked."""
     work = box / "work"
@@ -193,9 +226,16 @@ def fill(realm, job, box, ask, save=handover.save):
     handover.archive_of(box).unlink(missing_ok=True)  # an id used twice must not bring back another job's work
     change.beside(box, "run").unlink(missing_ok=True)  # a marker says this very box was filled and run
     if resume(realm, job, box, work, save):
-        pass
+        if job["kind"] == "plan" and plain_group(realm, job["repo"]):
+            job["unpublished"] = look_at_members(realm, job["repo"], None)  # the files are already there
     elif job["repo"] in realm.github:
         change.start(realm.repos[job["repo"]], box, f"fleet/job-{job['id']}")
+    elif plain_group(realm, job["repo"]):
+        if job["kind"] != "plan":
+            raise handover.HandoverError(f"{job['repo']} is a group of repos, not one; choose one of "
+                                         + ", ".join(members(realm, job["repo"])) + ' with "repo"')
+        quiet_git(work, "init", "-q", "-b", "main")
+        job["unpublished"] = look_at_members(realm, job["repo"], work)
     elif job["repo"]:
         work.rmdir()
         quiet_git(box, "clone", "-q", "--no-hardlinks", realm.repos[job["repo"]], "work")
@@ -254,6 +294,13 @@ def prompt_for(realm, job, ask) -> str:
     if job["kind"] == "plan":
         parts.append("Web research is " + ("not allowed here." if realm.research == "off" else "allowed here."))
         parts.append("Lookup sources here: " + (", ".join(realm.lookups) or "none") + ".")
+        if names := members(realm, job["repo"]):
+            parts.append('This goal is on a group of repos. Give each work job one of these as "repo": '
+                         + ", ".join(names) + ".")
+            if job.get("unpublished"):
+                parts.append("These repos have no published branch, so their files are not in this folder: "
+                             + ", ".join(job["unpublished"]) + ". A person fixes each with `git remote set-head origin"
+                             " --auto` in it.")
         parts += progress(job, ask("outcomes", job_id=job["id"]))
     nopr = job["repo"] not in realm.github and job["kind"] in ("plan", "work")
     if job.get("resumed"):
