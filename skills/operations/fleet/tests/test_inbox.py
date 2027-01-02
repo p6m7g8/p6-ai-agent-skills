@@ -67,20 +67,22 @@ class InboxTest(RealmCase):
         notes = self.b.db.execute("SELECT text FROM events WHERE text LIKE 'gcal:%'").fetchall()
         self.assertEqual(len(notes), 1)
 
-    def two(self, **readers):
-        self.realm = config.parse({**RAW, "name": "alpha", "inputs": ["gcal", "slack"],
+    def three(self, **readers):
+        self.realm = config.parse({**RAW, "name": "alpha", "inputs": ["gcal", "gmail", "slack"],
                                    "gws_config": str(self.tmp / "g"), "slack_channels": ["CTESTROOM1"],
                                    "slack_user": "U0000ME1"})
-        return {"gcal": lambda realm, now: [], "slack": lambda realm, now: [], **readers}
+        return {"gcal": lambda realm, now: [], "gmail": lambda realm, now: [], "slack": lambda realm, now: [],
+                **readers}
 
     def items(self, prefix, count):
         return [{"id": f"{prefix}{n}", "title": "t", "body": "b", "sender": "s"} for n in range(count)]
 
     def notes(self):
-        rows = self.b.db.execute("SELECT text FROM events WHERE text LIKE 'gcal: %' OR text LIKE 'slack: %'")
+        rows = self.b.db.execute("SELECT text FROM events WHERE text LIKE 'gcal: %' OR text LIKE 'gmail: %'"
+                                 " OR text LIKE 'slack: %'")
         return [row[0] for row in rows]
 
-    def test_one_failing_source_does_not_stop_the_other_and_is_noted_once(self):
+    def test_one_failing_source_does_not_stop_two_good_ones_and_is_noted_once(self):
         def fail(exc):
             def read(realm, now):
                 raise exc
@@ -89,28 +91,64 @@ class InboxTest(RealmCase):
                     urllib.error.URLError("no route"), http.client.IncompleteRead(b""), RuntimeError("secret-token"),
                     TimeoutError("slow")):
             with self.subTest(exc=type(exc).__name__):
-                readers = self.two(gcal=lambda realm, now: self.items("e", 1), slack=fail(exc))
+                readers = self.three(gcal=lambda realm, now: self.items("e", 1), gmail=fail(exc),
+                                     slack=lambda realm, now: self.items("s", 1))
                 new, said = inbox.step(self.realm, self.ask, NOW, readers)
-                self.assertEqual(new, 1 if isinstance(exc, SandboxError) else 0)  # later passes find it seen
+                self.assertEqual(new, 2 if isinstance(exc, SandboxError) else 0)  # later passes find both seen
                 self.assertEqual(len(said), 1)
-                self.assertTrue(next(iter(said)).startswith("slack: "))
+                self.assertTrue(next(iter(said)).startswith("gmail: "))
                 inbox.step(self.realm, self.ask, NOW, readers, said=said)
         self.assertEqual(len(self.notes()), 5)
         self.assertNotIn("secret-token", "".join(self.notes()))
-        self.assertEqual(self.b.db.execute("SELECT COUNT(*) FROM seen").fetchone()[0], 1)
+        self.assertEqual(self.b.db.execute("SELECT COUNT(*) FROM seen").fetchone()[0], 2)
 
     def test_a_note_never_holds_an_unknown_error_text(self):
         self.assertEqual(inbox.reason(RuntimeError("tok-secret")), "RuntimeError")
         self.assertEqual(inbox.reason(OSError("line\none")), "OSError: line one")
 
-    def test_sources_take_turns_so_a_busy_one_cannot_starve_the_other(self):
-        readers = self.two(gcal=lambda realm, now: self.items("e", 40), slack=lambda realm, now: self.items("s", 3))
+    def test_sources_take_turns_so_a_busy_one_cannot_starve_the_others(self):
+        readers = self.three(gcal=lambda realm, now: self.items("e", 40), gmail=lambda realm, now: self.items("m", 3),
+                             slack=lambda realm, now: self.items("s", 3))
         self.assertEqual(inbox.step(self.realm, self.ask, NOW, readers)[0], broker.MAX_HELD)
         keys = [row[0] for row in self.b.db.execute("SELECT key FROM seen")]
-        self.assertEqual(sorted(k for k in keys if not k.startswith("gcal")), [f"slack:s{n}" for n in range(3)])
+        self.assertEqual(sorted(k for k in keys if not k.startswith("gcal")),
+                         [f"gmail:m{n}" for n in range(3)] + [f"slack:s{n}" for n in range(3)])
+
+    def test_a_refusal_is_noted_once_over_many_passes_and_the_item_comes_again(self):
+        held = self.items("e", broker.MAX_HELD)
+        gmail_items = self.items("m", 2)
+
+        class Box:
+            def __call__(self, realm, now):
+                return list(gmail_items)
+
+            def done(self, item):
+                gmail_items.remove(item)
+
+        readers = self.three(gcal=lambda realm, now: held, gmail=Box())
+        self.assertEqual(inbox.step(self.realm, self.ask, NOW, {**readers, "gmail": lambda realm, now: []})[0], 20)
+        said = inbox.step(self.realm, self.ask, NOW, readers)[1]
+        for _ in range(3):
+            said = inbox.step(self.realm, self.ask, NOW, readers, said=said)[1]
+        self.assertEqual(len(self.notes()), 1)
+        self.assertEqual(len(gmail_items), 2)  # refused, so not handled
+        for n in range(2):
+            self.b.cancel(n + 1)
+        self.assertEqual(inbox.step(self.realm, self.ask, NOW, readers, said=said)[0], 2)
+        self.assertEqual(gmail_items, [])
+        self.assertEqual(inbox.step(self.realm, self.ask, NOW, readers, said=said)[0], 0)
+
+    def test_an_item_the_broker_already_has_counts_as_handled(self):
+        handled = []
+        box = type("Box", (), {"__call__": lambda me, realm, now: self.items("m", 1), "done": lambda me, i:
+                               handled.append(i["id"])})()
+        readers = self.three(gmail=box)
+        inbox.step(self.realm, self.ask, NOW, readers)
+        inbox.step(self.realm, self.ask, NOW, readers)
+        self.assertEqual(handled, ["m0", "m0"])
 
     def test_the_real_readers_are_registered_and_the_broker_failing_still_ends_the_helper(self):
-        self.assertEqual(set(inbox.READERS), {"gcal", "slack"})
+        self.assertEqual(set(inbox.READERS), {"gcal", "gmail", "slack"})
 
         def dead(op, **args):
             raise ConnectionRefusedError()

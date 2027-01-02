@@ -6,7 +6,7 @@ import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 
-from . import broker, intake, secret, slack_read
+from . import broker, intake, mail, secret, slack_read
 from .sandbox import SandboxError
 
 EVERY = 300  # seconds; these services cannot tell a laptop that something changed
@@ -42,7 +42,8 @@ def slack(realm, now):
     return slack_read.messages(realm, now, reader.fetch, secret.read)
 
 
-READERS = {"gcal": gcal, "slack": slack}
+# Gmail keeps what it has seen in memory: one helper runs for one realm.
+READERS = {"gcal": gcal, "gmail": mail.Unread(gws), "slack": slack}
 KNOWN = (broker.Refused, OSError, ValueError, KeyError, SandboxError, subprocess.SubprocessError)
 
 
@@ -61,7 +62,8 @@ def turns(lists):
 def step(realm, ask, now=None, readers=READERS, said=()):
     """Offer everything new. One refused item does not hold up the rest. Returns how many were new, and the notes made.
 
-    `said` holds the notes of the last pass, so a trouble that lasts is noted once.
+    `said` holds the notes of the last pass, so a trouble that lasts is noted once. A reader with a `done` method is
+    told of each item the broker took or already had, and only of those: the rest come again.
     """
     now, new, notes, found = now or datetime.now(timezone.utc), 0, set(), []
 
@@ -79,8 +81,12 @@ def step(realm, ask, now=None, readers=READERS, said=()):
     for source, item in turns(found):
         try:
             new += ask("offer", source=source, item=item) is not None
-        except (ValueError, broker.Refused) as exc:
+        except broker.Refused as exc:
             note(source, exc)
+            continue
+        except ValueError as exc:
+            note(source, exc)
+        getattr(readers[source], "done", lambda _: None)(item)
     return new, notes
 
 

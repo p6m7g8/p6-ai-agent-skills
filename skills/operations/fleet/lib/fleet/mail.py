@@ -19,12 +19,14 @@ IDENT = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 class Mail:
-    def __init__(self, realm, read, root=None):
+    def __init__(self, realm, read, root=None, folder=True):
+        """`folder=False` is for listing ids only: nothing is made on disk, and nothing can be saved."""
         self.realm, self.read = realm, read
         root = Path(root or os.environ.get("FLEET_MAIL_SNAPSHOTS") or Path.home() / ".gmail-snapshots")
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.folder = root / f"{stamp}-fleet-{realm.name}-{secrets.token_hex(3)}"
-        self.folder.mkdir(parents=True, mode=0o700)
+        if folder:
+            self.folder.mkdir(parents=True, mode=0o700)
 
     def ask(self, kind, verb, **params):
         if (kind, verb) not in {("drafts", "list"), ("drafts", "get"), ("messages", "list"), ("messages", "get")}:
@@ -63,21 +65,70 @@ class Mail:
         for ident in self.every("drafts"):
             self.save("draft", ident, self.ask("drafts", "get", id=ident, format="raw")["message"]["raw"])
 
+    def take(self, idents):
+        """Each of these messages, read and saved. The raw bytes come back only when all are saved."""
+        return [self.save("msg", ident, self.ask("messages", "get", id=ident, format="raw")["raw"])
+                for ident in idents]
+
     def find(self, words):
         self.save_drafts()
-        for ident in self.every("messages", MAX_MAIL, q=words):
-            yield self.save("msg", ident, self.ask("messages", "get", id=ident, format="raw")["raw"])
+        return self.take(self.every("messages", MAX_MAIL, q=words))
+
+
+def parts(data):
+    """Who, when, subject, the start of the plain text, and the names of attachments of one raw message."""
+    mail = email.message_from_bytes(data, policy=email.policy.default)
+    body = mail.get_body(("plain",))
+    try:
+        text = body.get_content() if body else "(no plain text)"
+    except (LookupError, ValueError):
+        text = "(unreadable text)"
+    names = ", ".join(part.get_filename() or "unnamed" for part in mail.iter_attachments())
+    return {"from": mail["from"] or "", "to": mail["to"] or "", "date": mail["date"] or "",
+            "subject": mail["subject"] or "", "attachments": names or "none", "text": text[:MAX_TEXT]}
 
 
 def gmail(realm, words, now, read, root=None):
     """The newest matches: who, when, subject, and the start of the plain text. Attachments are only named."""
     for data in Mail(realm, read, root).find(words):
-        mail = email.message_from_bytes(data, policy=email.policy.default)
-        body = mail.get_body(("plain",))
-        try:
-            text = body.get_content() if body else "(no plain text)"
-        except (LookupError, ValueError):
-            text = "(unreadable text)"
-        names = ", ".join(part.get_filename() or "unnamed" for part in mail.iter_attachments())
-        yield "\n".join([f"From: {mail['from'] or ''}", f"To: {mail['to'] or ''}", f"Date: {mail['date'] or ''}",
-                         f"Subject: {mail['subject'] or ''}", f"Attachments: {names or 'none'}", "", text[:MAX_TEXT]])
+        one = parts(data)
+        yield "\n".join([f"From: {one['from']}", f"To: {one['to']}", f"Date: {one['date']}",
+                         f"Subject: {one['subject']}", f"Attachments: {one['attachments']}", "", one["text"]])
+
+
+QUERY = "newer_than:7d -in:sent -in:drafts -in:spam -in:trash"  # received mail; 7 days as the calendar
+LISTED, PER_PASS, KEPT, HANDLED = 50, 10, 50, 2000
+
+
+class Unread:
+    """Offers new received mail to the inbox helper, for one realm. It only lists and gets.
+
+    Each pass lists ids only. Drafts and messages are saved and read only for an id not handled yet, and the built item
+    is kept in memory until the broker takes it or says it has it, so a refusal costs no second read.
+    """
+
+    def __init__(self, read, root=None):
+        self.read, self.root = read, root
+        self.handled, self.built = {}, {}  # oldest first
+
+    def __call__(self, realm, now):
+        ids = Mail(realm, self.read, self.root, folder=False).every("messages", LISTED, q=QUERY)
+        new = [i for i in ids if i not in self.handled][:PER_PASS]
+        self.built = {i: v for i, v in self.built.items() if i in ids}
+        missing = [i for i in new if i not in self.built]
+        if missing:
+            box = Mail(realm, self.read, self.root)
+            box.save_drafts()  # all saved before any message is read; a failure offers nothing from this pass
+            for ident, data in zip(missing, box.take(missing)):
+                one = parts(data)
+                self.built[ident] = {"id": ident, "sender": one["from"], "title": one["subject"], "body": "\n".join(
+                    [f"Date: {one['date']}", f"Attachments: {one['attachments']}", "", one["text"]])}
+            while len(self.built) > KEPT:
+                del self.built[next(iter(self.built))]
+        return [self.built[i] for i in new if i in self.built]
+
+    def done(self, item):
+        self.built.pop(item["id"], None)
+        self.handled[item["id"]] = None
+        while len(self.handled) > HANDLED:
+            del self.handled[next(iter(self.handled))]
