@@ -100,6 +100,24 @@ first (`broker.history`). It gets only the `needs` it lists, its own attempts an
 open goal's jobs and of every job an open job continues. The returning dispatcher is told which failed jobs can be
 continued.
 
+How a job continues after a failure (each kind of failure, for every kind of job):
+
+| Job | Budget stop, time limit, or dead runner | Reply refused by the broker |
+| :- | :- | :- |
+| `work` | Its files are packed (salvaged if the runner died) and restored; reasons are listed | Same |
+| `check` | Starts again, with the notes of the newest earlier attempt that has some | Also shows that reply and why |
+| `plan` | Same, counting only attempts of this round (above `base`) | Same |
+| `research`, `lookup` | Starts again: it has no files and writes no notes | Starts again |
+
+A checker and a dispatcher add to `../requests/notes.md` as they go. The next attempt's runner packs only `requests` of
+the newest earlier attempt that has a marker, the same lazy way, reads `requests/notes.md` from that archive only
+(`handover.read`, 20,000 bytes; a link, a large file, or a broken archive means none), and passes it through `clean`.
+An attempt with empty notes does not hide an older one's. The reply comes from the ledger row: it is shown only when
+the newest kept reason is not the runner's, equals the row's `feedback`, and is of the attempt just before this one
+(above `base` for a plan, whose row is cleared when a round ends), so a run that failed without a reply or went
+silent later never shows an old text. Both go in the prompt as data from an unfinished run; a checker is also told they
+are leads to confirm and never make a pass easier. Nothing but the reply itself is ever read as a verdict.
+
 One goal gets at most 3 plans of at most 12 jobs. After the third, only a report is accepted. Each round has its own
 3 attempts, and a dispatcher that uses them up leaves the goal `failed`. The day budget covers every round.
 

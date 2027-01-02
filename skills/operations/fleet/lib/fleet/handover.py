@@ -26,9 +26,9 @@ def archive_of(box: Path) -> Path:
     return box.with_suffix(box.suffix + ".tar")
 
 
-def save(realm, box: Path, limit=MAX_BYTES):
-    """Pack the box's work into one file beside the box, where the worker cannot write."""
-    parts = [name for name in ("work", "requests") if os.path.lexists(box / name)]
+def save(realm, box: Path, limit=MAX_BYTES, only=None):
+    """Pack the box's work into one file beside the box, where the worker cannot write. `only` names the parts."""
+    parts = [name for name in (only or ("work", "requests")) if os.path.lexists(box / name)]
     proc = sandbox.popen(realm, box, ["/usr/bin/tar", "-cf", "-", "--no-xattrs", "--no-mac-metadata",
                                       "--no-read-sparse", "-C", str(box), *parts],
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -109,6 +109,15 @@ def read(archive: Path, name: str, limit: int) -> bytes:
             return tar.extractfile(item).read()
     except (tarfile.TarError, OSError) as exc:
         raise HandoverError(f"the work could not be read: {exc}") from None
+
+
+def holds(archive: Path, top: str) -> bool:
+    """Whether the archive has a folder of this name, so an archive of other parts is not taken for the work."""
+    try:
+        with tarfile.open(archive, "r:") as tar:
+            return any(item.name.split("/")[0] == top for item in tar)
+    except (tarfile.TarError, OSError):
+        return False
 
 
 def quiet_git(where, *args, **env) -> str:
