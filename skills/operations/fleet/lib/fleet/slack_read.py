@@ -1,10 +1,11 @@
-"""Searches the Slack channels a realm lists. It can only call conversations.history and conversations.replies."""
+"""Searches the Slack channels a realm lists, or lists their recent messages. It can only call
+conversations.history and conversations.replies."""
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 METHODS = {"conversations.history", "conversations.replies"}
-DAYS, PAGES, PAGE_SIZE, MOST = 7, 50, 200, 100
+DAYS, PAGES, PAGE_SIZE, MOST, TITLE = 7, 50, 200, 100, 60
 
 
 def call(read, token, method, **query):
@@ -57,8 +58,8 @@ def show(channel, ts, message, text):
     return "\n".join([f"Channel: {channel}", f"When: {when}", f"User: {who}", f"Files: {names or 'none'}", "", text])
 
 
-def search(realm, words, now, read, token):
-    """The newest matches from the last 7 days in the listed channels, each message once."""
+def recent(realm, now, read, token):
+    """Every message and thread reply of the last 7 days in the listed channels, each once: (ts, channel, message)."""
     login = token(realm, "slack-read")
     oldest = Decimal(str((now - timedelta(days=DAYS)).timestamp()))
     have = {}
@@ -70,12 +71,36 @@ def search(realm, words, now, read, token):
                 for reply in every(read, login, "conversations.replies", channel=channel, ts=str(thread)):
                     have[(channel, str(reply.get("ts")))] = reply
             have[(channel, str(top.get("ts")))] = top
-    wanted, kept = [w.casefold() for w in words.split()], []
     for (channel, _), message in have.items():
         ts = stamp(message)
+        if ts is not None and ts >= oldest:
+            yield ts, channel, message
+
+
+def search(realm, words, now, read, token):
+    """The newest matches from the last 7 days in the listed channels, each message once."""
+    wanted, kept = [w.casefold() for w in words.split()], []
+    for ts, channel, message in recent(realm, now, read, token):
         text = unescape(str(message.get("text") or ""))
-        if ts is not None and ts >= oldest and all(w in text.casefold() for w in wanted):
+        if all(w in text.casefold() for w in wanted):
             kept.append((ts, channel, message, text))
     kept.sort(key=lambda k: (k[0], k[1]), reverse=True)
     for ts, channel, message, text in kept[:MOST]:
         yield show(channel, ts, message, text)
+
+
+def housekeeping(message):
+    """Joins, leaves, topic changes and the like: channel notices, not something a person wrote."""
+    kind = str(message.get("subtype") or "")
+    return kind.startswith(("channel_", "group_")) or kind in {"pinned_item", "unpinned_item", "reminder_add"}
+
+
+def messages(realm, now, read, token):
+    """Items for every recent message and thread reply in the listed channels, housekeeping aside. Newest first."""
+    kept = [(ts, channel, message) for ts, channel, message in recent(realm, now, read, token)
+            if not housekeeping(message)]
+    kept.sort(key=lambda k: (k[0], k[1]), reverse=True)
+    for ts, channel, message in kept:
+        text = unescape(str(message.get("text") or ""))
+        yield {"id": f"{channel}-{ts}", "sender": str(message.get("user") or message.get("bot_id") or ""),
+               "title": f"{channel}: {' '.join(text.split())[:TITLE]}", "body": show(channel, ts, message, text)}

@@ -1,10 +1,13 @@
+import http.client
 import json
+import urllib.error
 from datetime import datetime, timezone
 
 from .helpers import RAW, RealmCase
 
 from .helpers import EpicBroker
 from fleet import broker, config, inbox
+from fleet.sandbox import SandboxError
 
 NOW = datetime(2027, 1, 1, tzinfo=timezone.utc)
 EVENT = {"id": "e1", "summary": "Sync", "organizer": {"email": "a@x.test"}, "start": {"date": "2027-01-02"},
@@ -63,6 +66,56 @@ class InboxTest(RealmCase):
         inbox.step(self.realm, self.ask, NOW, readers, said=said)
         notes = self.b.db.execute("SELECT text FROM events WHERE text LIKE 'gcal:%'").fetchall()
         self.assertEqual(len(notes), 1)
+
+    def two(self, **readers):
+        self.realm = config.parse({**RAW, "name": "alpha", "inputs": ["gcal", "slack"],
+                                   "gws_config": str(self.tmp / "g"), "slack_channels": ["CTESTROOM1"],
+                                   "slack_user": "U0000ME1"})
+        return {"gcal": lambda realm, now: [], "slack": lambda realm, now: [], **readers}
+
+    def items(self, prefix, count):
+        return [{"id": f"{prefix}{n}", "title": "t", "body": "b", "sender": "s"} for n in range(count)]
+
+    def notes(self):
+        rows = self.b.db.execute("SELECT text FROM events WHERE text LIKE 'gcal: %' OR text LIKE 'slack: %'")
+        return [row[0] for row in rows]
+
+    def test_one_failing_source_does_not_stop_the_other_and_is_noted_once(self):
+        def fail(exc):
+            def read(realm, now):
+                raise exc
+            return read
+        for exc in (SandboxError("no slack-read login for alpha; run: fleet login alpha slack-read"),
+                    urllib.error.URLError("no route"), http.client.IncompleteRead(b""), RuntimeError("secret-token"),
+                    TimeoutError("slow")):
+            with self.subTest(exc=type(exc).__name__):
+                readers = self.two(gcal=lambda realm, now: self.items("e", 1), slack=fail(exc))
+                new, said = inbox.step(self.realm, self.ask, NOW, readers)
+                self.assertEqual(new, 1 if isinstance(exc, SandboxError) else 0)  # later passes find it seen
+                self.assertEqual(len(said), 1)
+                self.assertTrue(next(iter(said)).startswith("slack: "))
+                inbox.step(self.realm, self.ask, NOW, readers, said=said)
+        self.assertEqual(len(self.notes()), 5)
+        self.assertNotIn("secret-token", "".join(self.notes()))
+        self.assertEqual(self.b.db.execute("SELECT COUNT(*) FROM seen").fetchone()[0], 1)
+
+    def test_a_note_never_holds_an_unknown_error_text(self):
+        self.assertEqual(inbox.reason(RuntimeError("tok-secret")), "RuntimeError")
+        self.assertEqual(inbox.reason(OSError("line\none")), "OSError: line one")
+
+    def test_sources_take_turns_so_a_busy_one_cannot_starve_the_other(self):
+        readers = self.two(gcal=lambda realm, now: self.items("e", 40), slack=lambda realm, now: self.items("s", 3))
+        self.assertEqual(inbox.step(self.realm, self.ask, NOW, readers)[0], broker.MAX_HELD)
+        keys = [row[0] for row in self.b.db.execute("SELECT key FROM seen")]
+        self.assertEqual(sorted(k for k in keys if not k.startswith("gcal")), [f"slack:s{n}" for n in range(3)])
+
+    def test_the_real_readers_are_registered_and_the_broker_failing_still_ends_the_helper(self):
+        self.assertEqual(set(inbox.READERS), {"gcal", "slack"})
+
+        def dead(op, **args):
+            raise ConnectionRefusedError()
+        with self.assertRaises(OSError):
+            inbox.step(self.realm, dead, NOW, {"gcal": lambda realm, now: self.items("e", 1)})
 
     def test_rest_ends_soon_after_the_broker_does(self):
         waited, answers = [], [None, ConnectionRefusedError()]

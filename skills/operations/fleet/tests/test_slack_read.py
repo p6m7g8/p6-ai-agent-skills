@@ -3,10 +3,8 @@ import urllib.parse
 from datetime import datetime, timezone
 from unittest import mock
 
-from .helpers import RAW, RealmCase
-
-from .helpers import EpicBroker
-from fleet import broker, config, reader, secret, slack_read
+from .helpers import EpicBroker, RAW, RealmCase
+from fleet import broker, config, intake, reader, secret, slack_read
 
 NOW = datetime(2027, 1, 10, 12, 0, tzinfo=timezone.utc)
 HOUR = 3600
@@ -196,3 +194,44 @@ class SlackReadTest(RealmCase):
         self.assertEqual(list(reader.slack(self.realm, "x", NOW, self.read, token)), [])
         token.assert_called_once_with(self.realm, "slack-read")
         self.assertIs(reader.slack.__defaults__[1], secret.read)
+
+
+class MessagesTest(RealmCase):
+    read, token = SlackReadTest.read, SlackReadTest.token
+
+    def setUp(self):
+        super().setUp()
+        self.realm = config.parse({**RAW, "name": "alpha", "inputs": ["slack"], "slack_channels": [C1, C2]})
+        self.sent, self.tokens = [], []
+        self.history, self.replies, self.answer = {}, {}, None
+
+    def poll(self):
+        return list(slack_read.messages(self.realm, NOW, self.read, self.token))
+
+    def test_every_message_is_found_without_a_slack_user_and_only_history_is_called(self):
+        self.history[C1] = {"": {"ok": True, "messages": [msg(1, "plain"), msg(2, "hi <@U0000ME2> &amp; you")]}}
+        found = self.poll()
+        self.assertEqual([f["body"].splitlines()[-1] for f in found], ["plain", "hi <@U0000ME2> & you"])
+        self.assertEqual(self.tokens, ["slack-read"])
+        self.assertEqual({url.split("?")[0].rsplit("/", 1)[1] for url, *_ in self.sent}, {"conversations.history"})
+
+    def test_replies_count_and_old_messages_and_housekeeping_do_not(self):
+        parent = msg(9, "thread", reply_count=2, user="U7")
+        join = {**msg(5, "<@U7> has joined the channel"), "subtype": "channel_join"}
+        topic = {**msg(6, "set the topic"), "subtype": "channel_topic"}
+        self.history[C1] = {"": {"ok": True, "messages": [parent, join, topic, msg(7 * 24 + 2, "old")]}}
+        self.replies[(C1, parent["ts"])] = {"": {"ok": True, "messages": [parent, msg(3, "reply"), msg(4, "mine")]}}
+        found = self.poll()
+        self.assertEqual([f["body"].splitlines()[-1] for f in found], ["reply", "mine", "thread"])
+
+    def test_the_item_is_safe_for_intake_and_stable(self):
+        self.history[C2] = {"": {"ok": True, "messages": [msg(1, "hello\nthere\n" + "x" * 200)]}}
+        first, again = self.poll(), self.poll()
+        self.assertEqual(first, again)
+        item = first[0]
+        self.assertRegex(item["id"], intake.IDENT)
+        self.assertTrue(item["id"].startswith(C2 + "-"))
+        self.assertTrue(item["title"].startswith(f"{C2}: hello there xxx"))
+        self.assertLessEqual(len(item["title"]), 80)
+        self.assertNotIn("\n", item["title"])
+        self.assertEqual(intake.to_job("slack", item)["key"], f"slack:{item['id']}")
