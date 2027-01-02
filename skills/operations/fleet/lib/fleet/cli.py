@@ -184,6 +184,8 @@ def show(realm, args):
             print(runner.clean(f"  #{one['id']} {one['kind']} {one['state']}: {one['title']}"))
     if job.get("continues"):
         print(f"  continues #{job['continues']}: it started from that job's files and reasons")
+    if job.get("brings"):
+        print(f"  brings #{job['brings']}: that job's finished files are in .needs/{job['brings']}")
     print(runner.clean(text))
     if job["state"] == "failed":
         if not text.startswith(job["feedback"]):

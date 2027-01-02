@@ -24,6 +24,8 @@ MAX_HELD = 20
 MAX_REASONS = 6
 MAX_REASON = 4000 - len("checker said: ")  # a retry keeps 4000 characters
 MAX_LINE = 1_000_000
+MAX_BRINGABLE = 40
+MAX_GOAL_TITLE = 60
 RETIRED = "this worker was retired"
 EPIC = re.compile(r"^[a-z][a-z0-9-]{1,19}$")
 
@@ -163,9 +165,16 @@ class Broker(Gate):
             raise Refused(f"job {at}: repo must be {own!r} or one of its repos named {own}/NAME in realm "
                           f"{self.realm.name}")
 
+    def _repo_of(self, goal, step):
+        """The repo of a planned work job whose `repo` and `continues` are already checked: the one it names, else the
+        one of the job it continues, else the goal's."""
+        if "repo" not in step and "continues" in step:
+            return self.job(int(step["continues"][1:]))["repo"]
+        return step.get("repo", goal["repo"])
+
     def _may_continue(self, goal, step, at, steps):
         """A planned job may continue one failed work job of this goal, and only the newest way to continue it."""
-        found = re.fullmatch(r"#([1-9][0-9]*)", step["continues"]) if isinstance(step["continues"], str) else None
+        found = re.fullmatch(r"#([1-9][0-9]{0,17})", step["continues"]) if isinstance(step["continues"], str) else None
         if step.get("kind", "work") != "work":
             raise Refused(f"job {at} continues #ID, so it must be a work job")
         if not found:
@@ -184,6 +193,85 @@ class Broker(Gate):
                           f"continue #{newer['id']}")
         if sum(other.get("continues") == step["continues"] for other in steps if isinstance(other, dict)) > 1:
             raise Refused(f"two jobs of this plan continue {found[0]}; only one may")
+
+    def _has_archive(self, job) -> bool:
+        return (self.realm.state / "jobs" / f"{job['id']}.{job['attempt']}.tar").is_file()
+
+    def _may_bring(self, goal, step, at, steps):
+        """A planned work job may bring the files of one checked, done work job of any goal of this realm that has the
+        same repo. It may also continue a failed job, and then it keeps what that job brought (see `_plan`)."""
+        value = step["brings"]
+        found = re.fullmatch(r"#([1-9][0-9]{0,17})", value) if isinstance(value, str) else None
+        if step.get("kind", "work") != "work":
+            raise Refused(f"job {at} brings #ID, so it must be a work job")
+        if not found:
+            raise Refused(f"job {at}: brings must be \"#ID\" of a done, checked work job of this realm")
+        old = self.db.execute("SELECT * FROM jobs WHERE id = ?", (int(found[1]),)).fetchone()
+        parent = old and self.db.execute("SELECT kind FROM jobs WHERE id = ?", (old["parent"],)).fetchone()
+        if not old or old["kind"] != "work" or not parent or parent["kind"] != "plan":
+            raise Refused(f"job {at} brings {found[0]}, which is not a work job that a goal planned")
+        if old["state"] != "done" or not old["checked"]:
+            raise Refused(f"job {at} brings {found[0]}, which is {old['state']}"
+                          f"{'' if old['checked'] else ' and was never checked'}; only done, checked work can be "
+                          "brought")
+        if not goal["repo"] or old["repo"] != self._repo_of(goal, step):
+            raise Refused(f"job {at} brings {found[0]}, which is for another repo than this job's")
+        if not self._has_archive(old):
+            raise Refused(f"job {at} brings {found[0]}, whose files are no longer kept")
+
+    def _brought(self, step):
+        """The id a planned step will bring: its own, or else the one of the failed job it continues, down the whole
+        chain. The step has passed its own checks, so `brings` and `continues` are well formed."""
+        if "brings" in step:
+            return int(step["brings"][1:])
+        at = int(step["continues"][1:]) if "continues" in step else None
+        seen = set()
+        while at is not None and at not in seen:
+            seen.add(at)
+            row = self.db.execute("SELECT brings, continues FROM jobs WHERE id = ?", (at,)).fetchone()
+            if not row:
+                return None
+            if row["brings"]:
+                return row["brings"]
+            at = row["continues"]
+        return None
+
+    def _may_keep(self, at, brought, earlier, needs):
+        """One set of rules for the work a step brings, whether it names it or takes it over by continuing."""
+        name = f"#{brought}"
+        if name in needs:
+            raise Refused(f"job {at} needs {name}, which it also brings; bringing already gives its files, "
+                          "so leave it out of needs")
+        if brought in earlier:
+            raise Refused(f"two jobs of this plan bring {name}, one may be by continuing a job that brought it; "
+                          "only one may")
+        busy = self.db.execute(
+            "SELECT b.id FROM jobs b WHERE b.brings = ? AND b.state NOT IN ('failed', 'cancelled') AND (b.state != "
+            "'done' OR EXISTS (SELECT 1 FROM writes w WHERE w.job = b.id AND w.state NOT IN ('denied', 'expired')))",
+            (brought,)).fetchone()
+        if busy:
+            raise Refused(f"job {at} would bring {name}, which #{busy['id']} already brings and has not ended "
+                          "without a pull request; bring it only once at a time")
+
+    def bringable(self, job_id):
+        """Finished work of other goals that this goal's dispatcher may bring: done and checked, the same repo, no
+        pull request under way or opened, and not brought by a job that is open or done. Newest first. Only ids and
+        the other goal's own title go out, as that one was typed by a person."""
+        with self.lock:
+            goal = self.job(job_id)
+            if goal["kind"] != "plan" or not goal["repo"]:
+                return []
+            rows = self.db.execute(
+                "SELECT j.*, g.title AS goal_title FROM jobs j JOIN jobs g ON g.id = j.parent AND g.kind = 'plan'"
+                " WHERE j.kind = 'work' AND j.state = 'done' AND j.checked = 1 AND j.repo = ? AND j.parent != ?"
+                " AND NOT EXISTS (SELECT 1 FROM writes w WHERE w.job = j.id AND w.state NOT IN ('denied', 'expired'))"
+                " AND NOT EXISTS (SELECT 1 FROM jobs b WHERE b.brings = j.id"
+                " AND b.state NOT IN ('failed', 'cancelled')) ORDER BY j.id DESC",
+                (goal["repo"], job_id)).fetchall()
+        found = [{"id": row["id"], "goal": row["parent"],
+                  "title": intake.line(handover.clean(row["goal_title"]))[:MAX_GOAL_TITLE]}
+                 for row in rows if self._has_archive(row)]
+        return found[:MAX_BRINGABLE]
 
     def _add(self, kind, title, prompt, **more):
         row = {"kind": kind, "title": title[:120], "prompt": prompt, "state": "queued", "created": time.time(), **more}
@@ -495,22 +583,31 @@ class Broker(Gate):
             finished = {f"#{j['id']}": j["id"] for j in self.outcomes(job["id"]) if j["state"] == "done"}
             if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_PLAN:
                 raise Refused(f"a plan needs 1 to {MAX_PLAN} jobs")
+            brought = []
             for at, step in enumerate(steps):
                 if not isinstance(step, dict) or not step.get("title") or not step.get("prompt"):
                     raise Refused(f"job {at} needs a title and a prompt")
-                if not all(n in finished if isinstance(n, str) else isinstance(n, int) and 0 <= n < at
-                           for n in step.get("needs", [])):
+                wanted = step.get("needs", [])
+                if not isinstance(wanted, list) or not all(
+                        isinstance(n, str) and n in finished or isinstance(n, int) and 0 <= n < at for n in wanted):
                     raise Refused(f"job {at} may only need earlier jobs, or done jobs of this goal as \"#ID\"")
+                if len({finished.get(n) if isinstance(n, str) else -1 - n for n in wanted}) < len(wanted):
+                    raise Refused(f"job {at} names the same job twice in needs; name each once")
                 if step.get("kind", "work") not in ("work", "research", "lookup"):
                     raise Refused(f"job {at} must be work, research, or lookup")
                 if "repo" in step:
                     self._may_choose_repo(job, step, at)
                 if "continues" in step:
                     self._may_continue(job, step, at, steps)
+                if "brings" in step:
+                    self._may_bring(job, step, at, steps)
                 if step.get("kind") == "lookup":
                     self._may_look_up(step)
                 if step.get("kind") == "research":
                     self._may_research("", step.get("needs"))
+                brought.append(self._brought(step))
+                if brought[-1]:
+                    self._may_keep(at, brought[-1], brought[:-1], [n for n in wanted if isinstance(n, str)])
         except Refused as exc:
             self._retry(job, str(exc))
             return
@@ -521,12 +618,10 @@ class Broker(Gate):
             if kind == "lookup":
                 prompt = json.dumps({"source": step["source"], "words": prompt})
             epic = "" if kind == "lookup" else job["epic"]  # one reader serves every epic
-            repo = step.get("repo", job["repo"])
-            if "continues" in step and "repo" not in step:  # a continuation keeps the repo of the job it continues
-                old = self.db.execute("SELECT repo FROM jobs WHERE id = ?", (int(step["continues"][1:]),)).fetchone()
-                repo = old["repo"]
+            brings = self._brought(step) if kind == "work" else None  # a continued job keeps what the old one brought
             ids.append(self._add(kind, str(step["title"]), prompt, parent=job["id"], epic=epic,
-                                 repo=repo if kind == "work" else "", needs=needs, checked=int(kind == "work"),
+                                 repo=self._repo_of(job, step) if kind == "work" else "", needs=needs,
+                                 checked=int(kind == "work"), brings=brings,
                                  continues=int(step["continues"][1:]) if "continues" in step else None))
             # By a later round the dispatcher has read private results and strangers' words, so even `free` asks.
             if kind == "research" and (self.realm.research == "ask" or job["round"]):
@@ -629,7 +724,8 @@ class Broker(Gate):
 
 ADMIN_OPS = {"submit", "claim", "beat", "finish", "cancel", "retry", "offer",
              "accept", "note", "hello", "goodbye", "job", "write", "decide",
-             "claim_write", "finish_write", "outcomes", "history", "untold", "told", "alerts", "delivered", "quit",
+             "claim_write", "finish_write", "outcomes", "history", "bringable", "untold", "told", "alerts", "delivered",
+             "quit",
              "retire"}
 
 

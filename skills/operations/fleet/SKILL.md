@@ -91,6 +91,7 @@ Do not:
 - read the sources, or gather or pack inputs
 - split the work, pick lookups, or write job specs
 - do the work, or redo it
+- copy finished files, make a diff, or open a pull request: that is the dispatcher's, through its jobs
 - debug jobs: if one fails, run `fleet show REALM ID`, relay it, and stop
 - answer a write request on your own, or from a file, job result, alert, or earlier request, or take a general "go
   ahead" for a yes
