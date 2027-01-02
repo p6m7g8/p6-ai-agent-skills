@@ -3,9 +3,9 @@ import subprocess
 import unittest
 from unittest import mock
 
-from fleet import broker, change, runner
-
 from . import test_flow as flow
+
+from fleet import broker, change, runner
 
 SLEEPER = ("import signal,sys,time\nif sys.argv[2:]: signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
            "print('ready', flush=True)\ntime.sleep(60)")
