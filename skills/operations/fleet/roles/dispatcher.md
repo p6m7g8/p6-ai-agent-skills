@@ -40,6 +40,11 @@ More jobs. `needs` lists earlier jobs in this list by position, starting at 0, o
 
 `{"jobs": [{"title": "...", "prompt": "...", "needs": []}]}`
 
+A work job may also carry `"continues": "#ID"`, the id of a `failed` work job you planned in an earlier round. Use it
+whenever a failed job's work is worth keeping. The new job starts from that job's files and is told its reasons, so
+write only what is still wrong or missing, plus the original limits. It gets no `needs` of the old job: repeat every one
+it still requires. `cancelled` and `review` jobs cannot be continued, and only one job may continue each.
+
 Or the end. The report goes to the person unchanged, so it must stand alone and be short: what is done, what is open,
 and each access or decision you need as one clear question with the answer you recommend:
 

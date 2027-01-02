@@ -59,6 +59,17 @@ def earlier(row, shown="") -> str:
     return "".join(f"\n\nEarlier, attempt {one['attempt']}: {one['text']}" for one in found)
 
 
+def history(rows) -> list:
+    """The kept reasons of jobs that continue one another, oldest first, each with its job id. No text appears twice."""
+    found, seen = [], set()
+    for row in rows:
+        for one in reasons_of(row):
+            if one["text"] not in seen:
+                seen.add(one["text"])
+                found.append({"job": row["id"], **one})
+    return found
+
+
 def check_epic(name):
     if name and not EPIC.match(name):
         raise Refused("an epic name is 2 to 20 lowercase letters, digits, and dashes, starting with a letter")
@@ -94,6 +105,42 @@ class Broker(Gate):
         if row is None:
             raise Refused(f"no job {job_id}")
         return dict(row)
+
+    def _chain(self, job) -> list:
+        """The jobs this one continues, nearest first. Each id is lower than the one before, so it always ends."""
+        found, at = [], job
+        while at["continues"] is not None and at["continues"] < at["id"]:
+            with self.lock:
+                at = self.db.execute("SELECT * FROM jobs WHERE id = ?", (at["continues"],)).fetchone()
+            if at is None:
+                break
+            at = dict(at)
+            found.append(at)
+        return found
+
+    def history(self, job_id):
+        """Every kept reason of a job and of the jobs it continues, oldest first."""
+        job = self.job(job_id)
+        return history([*reversed(self._chain(job)), job])
+
+    def _may_continue(self, goal, step, at, steps):
+        """A planned job may continue one failed work job of this goal, and only the newest way to continue it."""
+        found = re.fullmatch(r"#([1-9][0-9]*)", step["continues"]) if isinstance(step["continues"], str) else None
+        if step.get("kind", "work") != "work":
+            raise Refused(f"job {at} continues #ID, so it must be a work job")
+        if not found:
+            raise Refused(f"job {at}: continues must be \"#ID\" of a failed work job of this goal")
+        old = self.db.execute("SELECT kind, state, parent FROM jobs WHERE id = ?", (int(found[1]),)).fetchone()
+        if not old or old["kind"] != "work" or old["parent"] != goal["id"]:
+            raise Refused(f"job {at} continues {found[0]}, which is not a work job this goal planned before")
+        if old["state"] != "failed":
+            raise Refused(f"job {at} continues {found[0]}, which is {old['state']}; only a failed job can be continued")
+        newer = self.db.execute("SELECT id FROM jobs WHERE continues = ?", (int(found[1]),)).fetchone()
+        if newer:
+            raise Refused(f"job {at} continues {found[0]}, which #{newer['id']} already continues; "
+                          f"continue #{newer['id']}")
+        if sum(other.get("continues") == step["continues"] for other in steps if isinstance(other, dict)) > 1:
+            raise Refused(f"two jobs of this plan continue {found[0]}; only one may")
 
     def _add(self, kind, title, prompt, **more):
         row = {"kind": kind, "title": title[:120], "prompt": prompt, "state": "queued", "created": time.time(), **more}
@@ -199,7 +246,9 @@ class Broker(Gate):
                     self.log(job["id"], f"started by {worker}")
                     if job["kind"] == "plan":
                         self._drop_stuck(job["id"])
-                    return self.job(job["id"])
+                    row = self.job(job["id"])
+                    row["chain"] = [[one["id"], one["attempt"]] for one in self._chain(row)]
+                    return row
             with self.ready:
                 left = deadline - time.monotonic()
                 if left <= 0:
@@ -225,7 +274,8 @@ class Broker(Gate):
                     text += f"\n\nWhat was wrong: {row['feedback']}"
                 text += earlier(row, text)
             asked = [f"{w['action']} {w['state']}" for w in writes if w["job"] == row["id"]]
-            found.append({**{key: row[key] for key in ("id", "kind", "title", "state")}, "text": text, "writes": asked})
+            found.append({**{key: row[key] for key in ("id", "kind", "title", "state", "continues")}, "text": text,
+                          "writes": asked})
         return found
 
     @contextlib.contextmanager
@@ -406,6 +456,8 @@ class Broker(Gate):
                     raise Refused(f"job {at} may only need earlier jobs, or done jobs of this goal as \"#ID\"")
                 if step.get("kind", "work") not in ("work", "research", "lookup"):
                     raise Refused(f"job {at} must be work, research, or lookup")
+                if "continues" in step:
+                    self._may_continue(job, step, at, steps)
                 if step.get("kind") == "lookup":
                     self._may_look_up(step)
                 if step.get("kind") == "research":
@@ -421,7 +473,8 @@ class Broker(Gate):
                 prompt = json.dumps({"source": step["source"], "words": prompt})
             epic = "" if kind == "lookup" else job["epic"]  # one reader serves every epic
             ids.append(self._add(kind, str(step["title"]), prompt, parent=job["id"], epic=epic,
-                                 repo=job["repo"] if kind == "work" else "", needs=needs, checked=int(kind == "work")))
+                                 repo=job["repo"] if kind == "work" else "", needs=needs, checked=int(kind == "work"),
+                                 continues=int(step["continues"][1:]) if "continues" in step else None))
             # By a later round the dispatcher has read private results and strangers' words, so even `free` asks.
             if kind == "research" and (self.realm.research == "ask" or job["round"]):
                 self._set(ids[-1], "held", "a model wrote this web question; a person must accept it")
@@ -517,7 +570,7 @@ class Broker(Gate):
 
 ADMIN_OPS = {"submit", "claim", "beat", "finish", "cancel", "retry", "offer",
              "accept", "note", "hello", "goodbye", "job", "write", "decide",
-             "claim_write", "finish_write", "outcomes", "untold", "told", "alerts", "delivered", "quit",
+             "claim_write", "finish_write", "outcomes", "history", "untold", "told", "alerts", "delivered", "quit",
              "retire"}
 
 

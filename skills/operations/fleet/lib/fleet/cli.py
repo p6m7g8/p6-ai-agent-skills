@@ -173,6 +173,8 @@ def show(realm, args):
     if job["kind"] == "plan":
         for one in broker.call(realm.socket, "outcomes", job_id=args.id):
             print(runner.clean(f"  #{one['id']} {one['kind']} {one['state']}: {one['title']}"))
+    if job.get("continues"):
+        print(f"  continues #{job['continues']}: it started from that job's files and reasons")
     print(runner.clean(text))
     if job["state"] == "failed":
         if not text.startswith(job["feedback"]):

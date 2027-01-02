@@ -4,7 +4,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-VERSION = 6  # raise this with every change to SCHEMA
+VERSION = 7  # raise this with every change to SCHEMA
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL,
@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   result TEXT NOT NULL DEFAULT '', feedback TEXT NOT NULL DEFAULT '', cost REAL NOT NULL DEFAULT 0,
   session TEXT NOT NULL DEFAULT '', wrote INTEGER NOT NULL DEFAULT 0,
   writes TEXT NOT NULL DEFAULT '[]', reasons TEXT NOT NULL DEFAULT '[]',
-  round INTEGER NOT NULL DEFAULT 0, base INTEGER NOT NULL DEFAULT 0);
+  round INTEGER NOT NULL DEFAULT 0, base INTEGER NOT NULL DEFAULT 0, continues INTEGER);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, id);
 CREATE TABLE IF NOT EXISTS events (ts REAL NOT NULL, job INTEGER, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS spend (ts REAL NOT NULL, job INTEGER, usd REAL NOT NULL);

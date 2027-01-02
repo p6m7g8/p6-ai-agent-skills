@@ -89,6 +89,15 @@ dispatcher decides what it can, says which reading it chose, and asks the person
 decision that is theirs. Main passes that on as the report gave it, which is the fleet speaking, not a question of
 main's. `fleet top` only reads the ledger and windows.json: it runs no model and asks nothing.
 
+A planned `work` job may carry `"continues": "#ID"` (ledger column `continues`). `_plan` accepts it only for a `failed`
+`work` job this goal planned earlier that no other job continues yet; `cancelled` and `review` jobs are refused. The new
+job starts like a retry, but from the chain: its own earlier attempts first, then the attempts of the job it continues,
+newest first, then the one that job continued (ids only fall, so the chain ends). Every rule for one archive holds for
+each. The prompt names the job and attempt the folder came from and lists the kept reasons of the whole chain, oldest
+first (`broker.history`). It gets only the `needs` it lists, its own attempts and check. `prune` keeps the files of an
+open goal's jobs and of every job an open job continues. The returning dispatcher is told which failed jobs can be
+continued.
+
 One goal gets at most 3 plans of at most 12 jobs. After the third, only a report is accepted. Each round has its own
 3 attempts, and a dispatcher that uses them up leaves the goal `failed`. The day budget covers every round.
 
