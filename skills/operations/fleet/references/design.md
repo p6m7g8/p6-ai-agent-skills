@@ -340,7 +340,7 @@ Claude runs with permission prompts off, so the sandbox is the boundary. It wrap
 When a job ends, everything left in its sandbox is killed. A finished job's work is packed once, from inside its
 sandbox. The checker, later jobs, and `fleet get` read only that archive, and nothing outside a sandbox follows a
 worker's links. It is written under a temporary name (`ID.N.part`) and renamed once whole, so a retry never reads
-half of one. A `work` attempt whose run ended in failure (the job budget, the 30 minute limit, a kill, or any other
+half of one. A `work` attempt whose run ended in failure (the job budget, the 45 minute limit, a kill, or any other
 error) is packed too, best effort, so its progress is kept; a failed pack never changes the reason. An attempt that
 failed with `could not run` is not packed, because its box may be half filled.
 
