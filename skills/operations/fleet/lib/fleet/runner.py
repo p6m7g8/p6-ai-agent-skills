@@ -14,7 +14,7 @@ from . import activity, board, broker, change, handover, launcher, sandbox, secr
 from .handover import clean, quiet_git
 
 ROLES = Path(__file__).resolve().parents[2] / "roles"
-JOB_LIMIT = 30 * 60
+JOB_LIMIT = 45 * 60
 NOTES_LIMIT = 20_000
 STOP_WAIT = 15  # seconds a cut off run gets to end on SIGTERM; its sandbox program must kill all that is left
 FINISH_PAUSE, FINISH_FOR = 2, broker.LOST_AFTER  # how a result waits out a restarting broker
