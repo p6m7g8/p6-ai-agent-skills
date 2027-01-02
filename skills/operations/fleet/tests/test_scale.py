@@ -136,6 +136,8 @@ class StepTest(RealmCase):
         self.seen = ({("home", "worker"): [1, 2]}, {"home.worker1"}, {"home.worker1"}, 1, 0.0)
 
     def osa(self, script, *args):
+        if script in (launcher.SCREEN, launcher.PLACE):
+            return ""  # layout is not what these tests count
         if self.boom:
             raise self.boom
         self.calls.append(args)
@@ -305,6 +307,8 @@ class CloseTest(RealmCase):
         self.seen = ({}, set(), {"dispatcher1", "home.worker1", "home.checker1", "home.worker2"}, 0, 0.0)
 
     def osa(self, script, *args):
+        if script in (launcher.SCREEN, launcher.PLACE):
+            return ""
         if self.boom and script == launcher.CLOSE:
             raise self.boom
         self.calls.append((script, *args))

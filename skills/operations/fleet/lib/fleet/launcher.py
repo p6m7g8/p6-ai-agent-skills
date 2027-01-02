@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import colors
+from . import colors, layout
 from .handover import clean
 
 BIN = Path(__file__).resolve().parents[2] / "bin/fleet"
@@ -46,10 +46,31 @@ end run"""
 CLOSE = """on run argv
   tell application "iTerm2" to close (first window whose id is ((item 1 of argv) as integer))
 end run"""
+SCREEN = """use framework "AppKit"
+on run argv
+  set scr to (current application's NSScreen's screens())'s objectAtIndex:0 -- the one with the menu bar
+  set vis to (scr's visibleFrame()) as list
+  set fh to item 2 of item 2 of ((scr's frame()) as list)
+  return "" & (item 1 of item 1 of vis) & " " & (item 2 of item 1 of vis) & " " & (item 1 of item 2 of vis) & " " & ¬
+    (item 2 of item 2 of vis) & " " & fh
+end run"""
+PLACE = """on run argv
+  tell application "iTerm2"
+    repeat with i from 1 to (count argv) by 5
+      try
+        set box to {item (i + 1) of argv, item (i + 2) of argv, item (i + 3) of argv, item (i + 4) of argv}
+        set bounds of (first window whose id is ((item i of argv) as integer)) to {(item 1 of box) as integer, \
+          (item 2 of box) as integer, (item 3 of box) as integer, (item 4 of box) as integer}
+      end try
+    end repeat
+  end tell
+end run"""
+SHORT = 5  # seconds for a layout call: the windows lock is held meanwhile
 
 
 def osascript(script, *args):
-    done = subprocess.run(["osascript", "-e", script, *map(str, args)], capture_output=True, text=True, timeout=30)
+    wait = SHORT if script in (SCREEN, PLACE) else 30
+    done = subprocess.run(["osascript", "-e", script, *map(str, args)], capture_output=True, text=True, timeout=wait)
     if done.returncode:
         raise OSError(done.stderr.strip()[:200] or "osascript failed")
     return done.stdout.strip()
@@ -150,7 +171,7 @@ class Windows:
         self.realm, self.run, self.path = realm, run, realm.state / "windows.json"
         self.marks = realm.state / "extras.json"
         self.slots = realm.state / "slots.json"
-        self.depth = 0
+        self.depth = self.changed = 0
 
     @contextlib.contextmanager
     def hold(self):
@@ -165,7 +186,25 @@ class Windows:
         finally:
             self.depth -= 1
             if not self.depth:
-                lock.close()
+                try:
+                    if self.changed:
+                        self.arrange()
+                finally:
+                    self.changed = 0
+                    lock.close()
+
+    def arrange(self):
+        """Lay this realm's windows out again on the screen. Display only: it never raises, takes no focus, and
+        touches no window that is not in windows.json. Call it only while holding `hold()`."""
+        try:
+            ids = {n: w for n, w in self.all().items() if type(w) is int}
+            if not ids:
+                return
+            x, y, w, h, full = (int(float(v)) for v in self.run(SCREEN).split())
+            rects = layout.arrange(list(ids), layout.to_top((x, y, w, h), full))
+            self.run(PLACE, *(v for n, r in rects.items() for v in (ids[n], *r)))
+        except Exception:  # no screen, no iTerm, an odd answer, a timeout
+            pass
 
     def all(self) -> dict:
         try:
@@ -242,6 +281,7 @@ class Windows:
             color = colors.pick(self.realm.color, self.slot(group_of(name)), role_of(name))
             window = int(self.run(OPEN, window_title(self.realm, name), "exec " + command, *color))
             self._save({**self.all(), name: window})
+            self.changed = 1
             self._mark(add=[name] if extra else (), drop=() if extra else [name])
         return window
 
@@ -261,3 +301,4 @@ class Windows:
             self._mark(drop=[name])  # a name used again never inherits an old mark
             del windows[name]
             self._save(windows)
+            self.changed = 1
