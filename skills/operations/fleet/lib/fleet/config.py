@@ -113,8 +113,8 @@ def parse(raw: dict) -> Realm:
     if len(color) != 3 or not all(isinstance(c, int) and 0 <= c <= 65535 for c in color):
         raise ConfigError("color must be three integers from 0 to 65535")
     workers = raw.get("max_workers", 3)
-    if not isinstance(workers, int) or not 1 <= workers <= 8:
-        raise ConfigError("max_workers must be 1 to 8")
+    if not isinstance(workers, int) or not 1 <= workers <= 16:
+        raise ConfigError("max_workers must be 1 to 16")
     budgets = [raw.get("job_budget_usd", 2.0), raw.get("day_budget_usd", 20.0)]
     if not all(isinstance(b, (int, float)) and b > 0 for b in budgets):
         raise ConfigError("budgets must be positive numbers")
