@@ -321,7 +321,15 @@ python3 -B -m unittest discover -s . -t .
 A worker cannot write to any service. It leaves a request in a file, and then:
 
 1. Its final files become one new commit on top of what GitHub already has. Earlier versions of its files, and local
-   commits nobody published, are left behind. That commit, and the request, must pass the check.
+   commits nobody published, are left behind. That commit, and the request, must pass the check. The fleet never
+   pushes it: the writer reads its parent, tree and files from the sealed bundle in a clean repo, creates the branch at
+   the parent with `POST git/refs` (which fails if the branch exists; it is never forced, moved or reused), and has
+   GitHub make the commit with the GraphQL mutation `createCommitOnBranch` (one fixed document, all values as
+   variables, `expectedHeadOid` the parent, the approved title as headline). GitHub signs that commit with the same
+   token; there is no signing key and no setting. A GraphQL `errors` reply is a failure even with HTTP 200. The writer
+   then reads the commit back and opens the draft pull request only if its parent and tree are the approved ones and
+   GitHub calls the signature valid. Otherwise it fails and says the branch was left behind for a person to remove;
+   the writer has no delete.
 2. The gate accepts only the writes listed in `lib/fleet/gate.py`. Nothing there can send mail, merge, or delete.
 3. A person sees the exact payload, with every changed file listed, and says yes, unless the realm's
    `allow` list covers it.
@@ -521,7 +529,11 @@ Limits:
 - Programs in a job cannot use POSIX shared memory.
 - Each Claude can read its own login token from its environment.
 - A repo with a GitHub destination starts each job from `origin/HEAD`, so local unpublished work is not seen.
-- Commits the fleet makes are not signed.
+- Pull request commits are made and signed by GitHub, whose API carries only file contents. The writer refuses a
+  change with a symlink, a submodule, a new executable file, a mode change, or a file name that is not UTF-8. It
+  sends no size limit of its own, as none is documented; GitHub may refuse a very large change, and the branch is then
+  left behind. The author is the token's owner, and the commit message is the title only. Whether a fine-grained token
+  gets a signature is from GitHub's docs, not tested against the real API here; an unsigned result is refused.
 - Anything a job can read is sent to the Claude API.
 
 ## Related work
