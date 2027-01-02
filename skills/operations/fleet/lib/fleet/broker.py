@@ -11,7 +11,7 @@ import threading
 import time
 
 from . import handover, intake, launcher, ledger
-from .gate import Gate, Refused, check_requests
+from .gate import NO_PR, Gate, Refused, check_requests, noted
 from .ledger import ENDED
 
 KINDS = {"plan": "dispatcher", "work": "worker", "check": "checker", "research": "worker",
@@ -341,6 +341,10 @@ class Broker(Gate):
                     check_requests(self.realm, job, writes)
                 except Refused as exc:
                     ok, result = False, f"bad write request: {exc}"
+                else:
+                    if job["repo"] not in self.realm.github:  # the request is skipped; the work goes on
+                        writes, result = (), noted(result)
+                        self.log(job_id, NO_PR)
             self.db.execute("UPDATE jobs SET lease = '', result = ?, cost = cost + ?, session = ?,"
                             " writes = ? WHERE id = ?",
                             (result, float(cost), session, json.dumps(list(writes)), job_id))

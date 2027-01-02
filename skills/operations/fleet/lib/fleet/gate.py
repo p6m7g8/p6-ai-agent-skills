@@ -14,6 +14,9 @@ ACTIONS = {"github.draft_pr": {"title": 200, "body": 20_000}}
 WRITE_NEWS = {"written": "done", "unsure": "may have happened; tell the user to check by hand",
               "expired": "not done; tell the user it ran out of time"}
 SHA = re.compile(r"^[0-9a-f]{40}$")
+# Fixed words, added to a job's log and result when its pull request is skipped. True both before and after the check.
+NO_PR = ("Pull request skipped: this job's repo has no GitHub entry in the realm config. "
+         "The work itself was kept and is checked as usual.")
 
 
 class Refused(Exception):
@@ -28,14 +31,24 @@ def digest(action: str, payload: str) -> str:
     return hashlib.sha256(f"{action}\n{payload}".encode()).hexdigest()
 
 
+def noted(result) -> str:
+    """The result with the skip note at its end, once."""
+    result = str(result)
+    return result if NO_PR in result else f"{result}\n\n{NO_PR}"
+
+
 def check_requests(realm, job, writes):
-    """Refuse anything that is not exactly a known write with known, plain text fields."""
+    """Refuse anything that is not exactly a known write with known, plain text fields.
+
+    Without a GitHub destination the request is only skipped, so the fields of a known action are not judged."""
     if not isinstance(writes, (list, tuple)) or len(writes) > 1:
         raise Refused("at most one write for each job")
     for write in writes:
         fields = ACTIONS.get(write.get("action")) if isinstance(write, dict) else None
         if fields is None:
             raise Refused("unknown write; known: " + ", ".join(ACTIONS))
+        if job["repo"] not in realm.github:
+            continue
         if set(write) - {"head", "changes"} != {"action", *fields}:
             raise Refused(f"{write['action']} takes exactly: {', '.join(fields)}")
         for name, limit in fields.items():
@@ -43,8 +56,6 @@ def check_requests(realm, job, writes):
                 raise Refused(f"{name} must be text of at most {limit} characters")
             if clean(write[name]) != write[name] or (name == "title" and "\n" in write[name]):
                 raise Refused(f"{name} holds control or hidden characters, which a person could not see")
-        if job["repo"] not in realm.github:
-            raise Refused("this job's repo has no GitHub destination in the realm config")
         if not SHA.match(str(write.get("head", ""))):
             raise Refused("the work must be committed first")
         if not str(write.get("changes", "")).strip():
@@ -62,6 +73,10 @@ class Gate:
 
     def _ask_writes(self, job):
         now = time.time()
+        if job["repo"] not in self.realm.github:  # the entry was there at finish, and is gone now
+            if json.loads(job["writes"]):
+                self._skip_writes(job["id"], job["result"])
+            return
         for write in json.loads(job["writes"]):
             action = write.pop("action")
             payload = canonical({**write, "repo": self.realm.github[job["repo"]], "branch": f"fleet/job-{job['id']}"})
@@ -76,6 +91,11 @@ class Gate:
                 self._alert("write", job["id"], f"D{cur.lastrowid} needs the user's yes (job #{job['id']}): show it "
                             f"with fleet request {self.realm.name} {cur.lastrowid}; the user can answer in Slack, or "
                             f"by replying yes D{cur.lastrowid} here")
+
+    def _skip_writes(self, job_id, result):
+        """Drop the job's request and say so in fixed words. Without a destination nothing can be written."""
+        self.db.execute("UPDATE jobs SET writes = '[]', result = ? WHERE id = ?", (noted(result), job_id))
+        self.log(job_id, NO_PR)
 
     def write(self, write_id):
         with self.lock:

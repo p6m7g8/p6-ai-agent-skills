@@ -334,6 +334,14 @@ user, who replies `yes D3` or `no D3`. Main then runs `fleet answer REALM ID yes
 `decide` op with `by="main"`. The gate's checks do not change: state, expiry, and the exact sha. No option lets a caller
 pick the source, and `fleet decide` stays denied to main. What makes main's `answer` the user's own is the guard below.
 
+If the job's repo has no entry in the realm config's `github` map, or the job has no repo, no pull request can be sent.
+The request is then skipped, not failed. The runner does not seal a commit, and the broker, which decides for itself
+from its own config, drops the request: the job's stored `writes` is empty and no write is made. The work is kept,
+checked and finished as usual. Fixed words (`NO_PR` in `gate.py`) say so in the job's log and at the end of its result,
+which the checker, the dispatcher and `fleet show` read. The checker's prompt gets one line from the fleet saying that a
+missing pull request is not a defect. Unknown actions, more than one request, a malformed `writes.json`, and unchecked
+jobs asking for writes are refused as before. Only the fields of a known request are not judged, since it is skipped.
+
 A yes lasts 30 minutes and fits one payload. If a writer dies halfway, the write becomes `unsure` and never reruns.
 
 ## Lookups

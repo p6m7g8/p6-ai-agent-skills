@@ -9,7 +9,7 @@ from fleet.gate import Refused
 ASK = {"action": "github.draft_pr", "title": "t", "body": "b", "head": "a" * 40, "changes": "1 0 a"}
 
 
-class GateTest(RealmCase):
+class GateBase(RealmCase):
     def start(self, **more):
         self.realm = config.parse({**RAW, "name": "alpha", **more})
         self.b = broker.Broker(self.realm)
@@ -31,6 +31,8 @@ class GateTest(RealmCase):
     def writes(self):
         return [dict(r) for r in self.b.db.execute("SELECT * FROM writes")]
 
+
+class GateTest(GateBase):
     def test_yes_runs_once(self):
         self.work(ASK)
         row = self.writes()[0]
@@ -127,3 +129,88 @@ class GateTest(RealmCase):
         self.b.claim_write("github")
         self.b.finish_write(1, True, "url")
         self.assertEqual([w["state"] for w in self.b.untold()], ["written"])
+
+
+class NoDestinationTest(GateBase):
+    """A repo with no GitHub entry: the request is skipped, and the work is checked and finished as usual."""
+
+    def setUp(self):
+        super().setUp()
+        self.b.db.close()
+        self.start(github={})
+
+    def events(self, job=1):
+        return [row[2] for row in self.b.db.execute("SELECT * FROM events WHERE job = ?", (job,))]
+
+    def test_a_sealed_request_is_skipped_and_the_work_is_still_checked(self):
+        self.work(ASK)
+        job = self.b.job(1)
+        self.assertEqual((job["state"], job["writes"]), ("done", "[]"))
+        self.assertEqual(job["result"], "did it\n\n" + gate.NO_PR)
+        self.assertEqual(self.writes(), [])
+        self.assertIn(gate.NO_PR, self.events())
+        self.assertIsNone(self.b.claim_write("github"))
+
+    def test_the_note_is_there_before_the_check_runs_and_only_once(self):
+        one = self.b.submit("t", "p", repo="demo")
+        job = self.b.claim("w", "worker")
+        self.b.finish(job["id"], job["lease"], True, "did it", writes=[ASK])
+        self.assertEqual(self.b.job(one)["state"], "checking")
+        self.assertEqual(self.b.job(one)["result"], "did it\n\n" + gate.NO_PR)
+        self.assertEqual(self.b.job(one)["writes"], "[]")
+        check = self.b.claim("c", "checker")
+        self.b.finish(check["id"], check["lease"], True, '{"verdict": "pass"}')
+        self.assertEqual(self.b.job(one)["result"].count(gate.NO_PR), 1)
+        self.assertEqual(self.events().count(gate.NO_PR), 1)
+
+    def test_a_skipped_request_is_not_judged_on_its_fields(self):
+        for bad in ({"action": "github.draft_pr"}, {**ASK, "title": ""}, {**ASK, "body": "a\u202eb"},
+                    {**ASK, "head": "main"}, {"action": "github.draft_pr", "title": ["x"], "extra": 1}):
+            one = self.work(bad)
+            self.assertEqual(self.b.job(one)["state"], "done", bad)
+            self.assertEqual(self.b.job(one)["writes"], "[]")
+        self.assertEqual(self.writes(), [])
+
+    def test_bad_requests_are_still_refused(self):
+        for bad in ([{**ASK, "action": "github.merge"}], [{"action": "gmail.send"}], ["x"], [ASK, ASK],
+                    [{"title": "no action"}], "not a list", {"action": "github.draft_pr"}):
+            one = self.b.submit("t", "p", repo="demo")
+            job = self.b.claim("w", "worker")
+            self.b.finish(job["id"], job["lease"], True, "did it", writes=bad)
+            self.assertEqual(self.b.job(one)["state"], "queued", bad)
+            self.assertNotIn(gate.NO_PR, self.b.job(one)["result"])
+            self.b.cancel(one)
+
+    def test_unchecked_work_may_not_ask_even_when_it_would_be_skipped(self):
+        one = self.b.submit("t", "p", repo="demo", checked=False)
+        job = self.b.claim("w", "worker")
+        self.b.finish(job["id"], job["lease"], True, "did it", writes=[ASK])
+        self.assertEqual(self.b.job(one)["state"], "queued")
+        self.assertIn("only checked work", self.b.job(one)["result"])
+
+    def test_a_job_with_no_repo_is_skipped_too(self):
+        one = self.b.submit("t", "p")
+        job = self.b.claim("w", "worker")
+        self.b.finish(job["id"], job["lease"], True, "did it", writes=[ASK])
+        self.assertEqual(self.b.job(one)["state"], "checking")
+        self.assertIn(gate.NO_PR, self.b.job(one)["result"])
+
+    def test_the_entry_gone_by_the_verdict_keeps_the_job_done(self):
+        self.b.db.close()
+        self.start()
+        one = self.b.submit("t", "p", repo="demo")
+        job = self.b.claim("w", "worker")
+        self.b.finish(job["id"], job["lease"], True, "did it", writes=[ASK])
+        self.assertEqual(json.loads(self.b.job(one)["writes"]), [ASK])
+        self.b.db.close()
+        self.start(github={})  # a config change, and a restart
+        check = self.b.claim("c", "checker")
+        self.b.finish(check["id"], check["lease"], True, '{"verdict": "pass"}')
+        job = self.b.job(one)
+        self.assertEqual((job["state"], job["writes"]), ("done", "[]"))
+        self.assertEqual(job["result"], "did it\n\n" + gate.NO_PR)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.events().count(gate.NO_PR), 1)
+
+    def test_the_note_is_added_once(self):
+        self.assertEqual(gate.noted(gate.noted("x")), "x\n\n" + gate.NO_PR)
