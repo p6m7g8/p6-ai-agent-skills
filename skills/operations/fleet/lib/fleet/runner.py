@@ -412,21 +412,17 @@ def harvest(realm, job, box) -> list:
     return found
 
 
-def show(line: str, out=print) -> dict:
-    """Print progress a person can follow. Returns the final result event, if this is it."""
+def show(line: str, out=lambda text: print(text, flush=True)) -> dict:
+    """Print the line as Claude wrote it, less control and hidden characters. Returns the result event, if it is one."""
     try:
         event = json.loads(line)
-    except json.JSONDecodeError:
-        return {}
-    if not isinstance(event, dict):
-        return {}
-    if event.get("type") == "assistant":
-        for part in event.get("message", {}).get("content", []):
-            if part.get("type") == "text":
-                out(clean(part["text"]))
-            elif part.get("type") == "tool_use":
-                out(f"  > {part['name']}: {clean(json.dumps(part.get('input', {})))[:140]}")
-    return event if event.get("type") == "result" else {}
+    except Exception:  # odd input is never an event
+        event = None
+    try:
+        out(clean(line.removesuffix("\n")))
+    except Exception:  # a closed pipe or a terminal that cannot show a character must not lose the result
+        pass
+    return event if isinstance(event, dict) and event.get("type") == "result" else {}
 
 
 @contextlib.contextmanager
