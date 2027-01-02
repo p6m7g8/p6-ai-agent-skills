@@ -8,7 +8,7 @@ from unittest import mock
 
 from .helpers import RAW, RealmCase
 
-from fleet import broker, change, config, handover, launcher, runner
+from fleet import broker, change, config, gate, handover, launcher, runner
 
 
 def pack(realm, box):
@@ -150,6 +150,77 @@ class FlowTest(RealmCase):
         runner.show(json.dumps({"type": "assistant", "message": {"content": [
             {"type": "text", "text": "hi\x1b]0;evil\x07"}]}}), out.append)
         self.assertEqual(out, ["hi]0;evil"])
+
+
+class NoDestinationTest(FlowTest):
+    """A repo with no GitHub entry: a request for a pull request is skipped, and the work is checked as usual."""
+
+    REQUEST = [{"action": "github.draft_pr", "title": "t", "body": "b"}]
+
+    def pack_both(self, realm, box):
+        with tarfile.open(handover.archive_of(box), "w") as tar:
+            tar.add(box / "work", "work")
+            tar.add(box / "requests", "requests")
+
+    def go(self, role, reply, ask_for=None):
+        def fake(realm, job, box, ask, token):
+            self.seen.append((runner.prompt_for(realm, job, ask), (box / "requests/writes.json").read_text()
+                              if (box / "requests/writes.json").exists() else None))
+            (box / "work/out.txt").write_text("x")
+            if ask_for is not None:
+                (box / "requests/writes.json").write_text(ask_for)
+            return True, reply, 0.5, "sess"
+        return runner.step(self.realm, f"{role}1", role, self.ask, "", wait=0, run=fake, save=self.pack_both)
+
+    def test_the_work_is_checked_and_done_on_the_first_attempt(self):
+        self.b.submit("t", "p", repo="demo")
+        self.go("worker", "did it", json.dumps(self.REQUEST))
+        job = self.b.job(1)
+        self.assertEqual((job["state"], job["attempt"], job["writes"]), ("checking", 1, "[]"))
+        self.go("checker", '{"verdict": "pass"}')
+        prompt, writes = self.seen[-1]
+        self.assertEqual(writes, "[]")
+        self.assertIn(gate.NO_PR, prompt)
+        self.assertIn(runner.NO_PR_CHECK, prompt)
+        job = self.b.job(1)
+        self.assertEqual((job["state"], job["attempt"]), ("done", 1))
+        self.assertEqual(job["result"].count(gate.NO_PR), 1)
+        self.assertEqual(self.b.db.execute("SELECT count(*) FROM writes").fetchone()[0], 0)
+        self.assertIn(gate.NO_PR, [row[2] for row in self.b.db.execute("SELECT * FROM events WHERE job = 1")])
+
+    def test_the_dispatcher_is_told_in_its_outcomes(self):
+        self.b.submit("goal", "p", kind="plan", repo="demo")
+        self.go("dispatcher", json.dumps({"jobs": [{"title": "one", "prompt": "p1"}]}))
+        self.go("worker", "did it", json.dumps(self.REQUEST))
+        self.go("checker", '{"verdict": "pass"}')
+        self.assertIn(gate.NO_PR, [one["text"] for one in self.b.outcomes(1)][0])
+
+    def test_bad_requests_still_fail_the_attempt(self):
+        for raw in ('[{"action": "gmail.send"}]', json.dumps(self.REQUEST * 2), "{", '"x"'):
+            self.b.submit("t", "p", repo="demo")
+            self.go("worker", "did it", raw)
+            self.assertEqual(self.b.job(self.b.db.execute("SELECT max(id) FROM jobs").fetchone()[0])["state"],
+                             "queued", raw)
+
+    def test_the_broker_skips_a_request_the_runner_sealed(self):
+        self.b.submit("t", "p", repo="demo")
+        job = self.b.claim("w", "worker")
+        sealed = {**self.REQUEST[0], "head": "a" * 40, "changes": "1 0 a"}
+        self.b.finish(job["id"], job["lease"], True, "did it", writes=[sealed])
+        self.assertEqual((self.b.job(1)["state"], self.b.job(1)["writes"]), ("checking", "[]"))
+        self.assertIn(gate.NO_PR, self.b.job(1)["result"])
+
+    def test_the_checker_is_told_only_when_there_is_no_destination(self):
+        check = {"id": 2, "kind": "check", "parent": 1, "repo": "demo", "needs": "[]", "prompt": "p"}
+        ask = lambda op, **args: {"result": "did it"} if op == "job" else []  # noqa: E731
+        bare = config.parse({**RAW, "name": "alpha", "github": {}})
+        self.assertIn(runner.NO_PR_CHECK, runner.prompt_for(bare, check, ask))
+        self.assertNotIn(runner.NO_PR_CHECK, runner.prompt_for(self.realm_with_github(), check, ask))
+        self.assertNotIn(runner.NO_PR_CHECK, runner.prompt_for(bare, {**check, "kind": "work"}, ask))
+        self.assertIn(runner.NO_PR_CHECK, runner.prompt_for(bare, {**check, "repo": ""}, ask))
+
+    def realm_with_github(self):
+        return config.parse({**RAW, "name": "alpha", "github": {"demo": "octocat/demo"}})
 
 
 class WindowTitleTest(RealmCase):
