@@ -448,9 +448,9 @@ class CloseTest(RealmCase):
         self.step(1000)
         self.step(1000 + 5 * scale.IDLE_AFTER)
         self.assertEqual(self.retired, ["home.worker4"])  # the others stay: they are the user's now
-        self.assertEqual(sorted(self.windows.all()), ["dispatcher1", "home.checker1", "home.dispatcher1", "home.top",
-                                                      "home.worker1",
-                                                      "home.worker2", "home.worker3", "top"])
+        self.assertEqual(sorted(self.windows.all()), ["broker", "dispatcher1", "home.checker1", "home.dispatcher1",
+                                                      "home.top", "home.worker1", "home.worker2", "home.worker3",
+                                                      "scaler", "top"])  # the helper windows stay too
 
     def test_a_replaced_window_keeps_what_it_was(self):
         self.windows._save({**self.windows.all(), "home.worker3": 5})  # the user's worker3 and the extra worker2, dead

@@ -14,7 +14,7 @@ GRACE = 60  # seconds a window may take to say hello; the same as the scaler's
 ORDER = {"held": 0, "review": 0, "stalled": 1, "running": 2, "checking": 3, "queued": 4, "underway": 5, "waiting": 6,
          "failed": 7, "done": 8, "cancelled": 9}
 HELP = "r refresh   s sort   up/down select   Enter go to window   q quit"
-HELPERS = ("broker", "scaler", "github-writer", "slack", "inbox", "reader")
+HELPERS = launcher.HELPERS
 LIVE = ("held", "queued", "running", "checking", "review")
 KIND_ORDER = {"top": 0, "dispatcher": 1, "worker": 2, "checker": 3}
 SHOWN = {"never": "not started", "up": "running", "child": ""}  # a state word the screen says another way
@@ -256,7 +256,9 @@ def snapshot(realm, now=None, is_alive=alive, cache=None, epic="") -> dict:
                 "epic": "", "worker": n if n in opened else ""} for n in wanted(realm)]  # worker: its window, if any
     for helper in helpers:  # a helper's own job (the reader's lookup) is shown on its row
         helper["title"], helper["id"] = (helper["job"]["title"], helper["job"]["id"]) if helper["job"] else ("", None)
-    skip = {h["name"] for h in helpers}  # a helper that also says hello as a worker has the one row
+    # A helper has its one row, even if it says hello as a worker. A window for a helper this config does not call
+    # for has no row of its own, unless that helper's worker is there: then that is its one row.
+    skip = {h["name"] for h in helpers} | {n for n in HELPERS if n in opened and n not in {w["name"] for w in workers}}
     rows = window_rows(realm, opened, workers, busy, now, skip)
     if epic:  # an epic's own view: its windows, goals, and jobs, and no helpers
         jobs = [j for j in jobs if j["epic"] == epic]

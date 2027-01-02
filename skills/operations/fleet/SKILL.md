@@ -124,6 +124,9 @@ Read [references/design.md](references/design.md) before changing any code here.
 main <-> control <-> global dispatcher <-> epic control <-> epic dispatcher <-> epic workers and checkers.
 
 - `fleet up REALM` opens only `top` (global control) and `dispatcher1` (the global dispatcher), plus the helpers.
+  Each helper `up` starts (broker, scaler, github-writer, slack, inbox, reader) also gets a window that follows its log
+  with `fleet follow`, which is internal. The windows are not workers; the helpers run without them, and only
+  `fleet down` closes them.
   Control is plain code: the broker, the scaler and `fleet top`. It is not a model session.
 - Workers and checkers exist only inside an epic. `up` refuses `--workers` and `--checkers` without `--epic`, and the
   broker refuses `hello` and `claim` from a worker or checker with no epic. The reader is a helper and stays global.
