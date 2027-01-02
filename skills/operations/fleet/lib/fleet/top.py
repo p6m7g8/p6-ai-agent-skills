@@ -487,9 +487,13 @@ def _screen(screen, realm, windows, every):
         pass
     attrs, fancy = look.styles(curses), look.can_unicode()
     sorts, by, at, snap, taken, tick, cache = ["need", "cost", "new"], "need", 0, None, 0, 0, {}
+    shown = None
     screen.timeout(250)
     while True:
         height, width = screen.getmaxyx()
+        if shown != (height, width):  # a terminal moves its text when resized, so draw every cell again
+            shown = height, width
+            screen.clear()
         if snap is None or time.time() - taken >= every:
             snap, taken = snapshot(realm, cache=cache), time.time()
         lines, items, first = render(realm, dict(snap, now=time.time()), width, by, fancy, tick, height)
@@ -509,7 +513,7 @@ def _screen(screen, realm, windows, every):
         if key == ord("q"):
             return
         if key == ord("r"):
-            taken = 0
+            taken, shown = 0, None
         elif key == ord("s"):
             by = sorts[(sorts.index(by) + 1) % len(sorts)]
         elif key == curses.KEY_DOWN:

@@ -1,6 +1,8 @@
 """`fleet top` on a short window: what is out of sight is said, every row can be reached, nested rows take one line."""
+import curses
 import json
 import time
+from unittest import mock
 
 from .helpers import RealmCase
 
@@ -93,3 +95,26 @@ class ReachTest(RealmCase):
                 column = row.index("Bash pytest")
                 self.assertEqual([text[n].index("Read") for n in nested], [column] * 2, width)
             self.assertTrue(all(look.width(t) <= width - 1 for t in text))
+
+    def test_every_cell_is_drawn_again_after_a_resize_and_on_refresh(self):
+        sizes = [(30, 100), (30, 100), (40, 120), (40, 120), (40, 120)]  # one for each round
+        keys, clears = [-1, -1, ord("r"), -1, ord("q")], []
+
+        class Screen:
+            def getmaxyx(self):
+                return sizes[0]
+
+            def getch(self):
+                sizes.append(sizes.pop(0))
+                return keys.pop(0)
+
+            def clear(self):
+                clears.append((len(keys), sizes[0]))
+
+            def __getattr__(self, name):
+                return lambda *a, **k: None
+
+        with mock.patch.object(curses, "curs_set"), mock.patch.object(look, "styles", lambda c: dict.fromkeys(
+                [*look.PALETTE, ""], 0)):
+            top._screen(Screen(), self.realm, None, 0)
+        self.assertEqual(clears, [(5, (30, 100)), (3, (40, 120)), (2, (40, 120))])  # start, resize, r
