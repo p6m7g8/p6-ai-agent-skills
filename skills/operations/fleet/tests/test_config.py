@@ -14,6 +14,12 @@ class ConfigTest(RealmCase):
         with self.assertRaises(config.ConfigError):
             config.parse({**RAW, **change})
 
+    def test_update_is_off_unless_a_real_boolean_turns_it_on(self):
+        self.assertIs(config.parse({**RAW}).update, False)
+        self.assertIs(config.parse({**RAW, "update": True}).update, True)
+        for value in ("true", 1, None):
+            self.bad(update=value)
+
     def test_rejects_unsafe_values(self):
         self.bad(name="../other")
         self.bad(name="a b")

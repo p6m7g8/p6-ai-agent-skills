@@ -15,7 +15,7 @@ CAN_ALLOW = {"github.draft_pr"}
 ROLES = ("dispatcher", "worker", "checker")
 KEYS = {"name", "color", "max_workers", "models", "job_budget_usd", "day_budget_usd", "repos", "domains",
         "github", "allow", "slack_user", "inputs", "gws_config", "research", "lookups", "atlassian", "efforts",
-        "slack_channels"}
+        "slack_channels", "update"}
 INPUTS = ("gcal", "slack")
 # Each polled source, and what its realm must set: gws_config is this realm's own Google login folder.
 _GOOGLE = [("gws_config", lambda raw: raw.get("gws_config"))]
@@ -53,6 +53,7 @@ class Realm:
     efforts: dict = field(default_factory=dict)
     slack_channels: tuple = ()
     owners: tuple = ()  # GitHub owners of repo groups, lower case
+    update: bool = False  # move the fleet's own code to the published main; see references/update.md
 
     @property
     def state(self) -> Path:
@@ -166,9 +167,11 @@ def parse(raw: dict) -> Realm:
             if not have(raw):
                 raise ConfigError(f"{source} inputs need {need} in this realm's config")
     inputs = tuple(inputs)
+    if not isinstance(raw.get("update", False), bool):
+        raise ConfigError("update must be true or false")
     return Realm(name, color, dict(models), workers, float(budgets[0]), float(budgets[1]), repos, domains,
                  dict(github), allow, user, inputs, str(Path(gws).expanduser()) if gws else "",
-                 research, lookups, dict(atlassian), dict(efforts), tuple(channels), owners)
+                 research, lookups, dict(atlassian), dict(efforts), tuple(channels), owners, raw.get("update", False))
 
 
 def load(name: str) -> Realm:
