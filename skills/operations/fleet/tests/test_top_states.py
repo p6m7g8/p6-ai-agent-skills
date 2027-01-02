@@ -43,7 +43,7 @@ class ShownStateTest(RealmCase):
         shown = self.shown()
         self.assertEqual((shown[one]["state"], shown[two]["state"]), ("queued", "waiting"))
         self.assertEqual(shown[two]["why"], f"needs #{one}")
-        self.assertTrue(any(f"needs #{one}: two" in t for t in self.text()))  # under REQUESTS
+        self.assertTrue(any(f"[needs #{one}] two" in t for t in self.text()))  # on its row, as a goal of its own
         self.child(self.b.submit("goal", "p", kind="plan"), "three", needs=[one])
         self.assertTrue(any(f"[needs #{one}] three" in t and "waiting" in t for t in self.text()))
 

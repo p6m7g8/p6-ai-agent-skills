@@ -179,7 +179,7 @@ class ScreenTest(RealmCase):
         row = next(i for i, t in enumerate(lines) if "worker1" in t)
         self.assertIn("Bash pytest -q", lines[row])
         self.assertLess(lines[row].index("build"), lines[row].index("Bash pytest"))
-        self.assertRegex(lines[row + 1], r"^ +  \|_ scan the repo +Read a\.py$")
+        self.assertRegex(lines[row + 1], r"^ +(\| +)*  \|_ scan the repo +Read a\.py$")  # under its row
         self.assertIn("NOW", "\n".join(lines))
         for fancy in (False, True):  # the same ASCII marker in both modes
             shown = top.render(self.realm, snap, 150, fancy=fancy)[0]

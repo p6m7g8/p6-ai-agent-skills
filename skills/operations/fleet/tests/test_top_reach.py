@@ -66,7 +66,8 @@ class ReachTest(RealmCase):
         self.put([{"text": "scan", "now": "Read a.py"}, {"text": "check", "now": "Read b.py"}])
         snap, lines, items, _ = self.draw()
         names = [i[0]["name"] for i in items if "name" in i[0]]
-        self.assertEqual(names, [r["name"] for r in snap["rows"]] + [h["name"] for h in snap["helpers"]])
+        every = [r["name"] for r in snap["rows"]] + [h["name"] for h in snap["helpers"]]
+        self.assertEqual(sorted(names), sorted(every))  # the tree puts them in its own order
         self.assertTrue(snap["helpers"])
         goes = {i[0]["name"]: i[3] for i in items if "name" in i[0]}
         self.assertTrue(goes["worker1"])

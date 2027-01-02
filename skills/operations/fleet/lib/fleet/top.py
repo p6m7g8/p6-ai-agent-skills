@@ -25,6 +25,9 @@ ETA_RUNS, ETA_MIN, ETA_CACHE, ETA_MAX = 20, 3, 60, 6 * 3600
 NAME_W = 13
 MODEL_W, EPIC_W, JOB_MIN = 26, 20, 30  # most cells a MODEL and an EPIC column take; least cells JOB keeps
 CENTRAL = "central"
+CLIMB = 30  # most rounds of reading parents that are not loaded
+NEEDY = ("lost", "dead", "stalled", "held", "review")  # a group with one of these comes first under sort `need`
+WINDOW_ORDER = {"lost": 0, "dead": 0, "unknown": 1, "starting": 3, "up": 5, "idle": 6, "never": 7, "stopped": 7}
 
 
 def built_note(job, checks) -> str:
@@ -149,6 +152,42 @@ def requests_of(jobs, kids, now) -> list:
     return out
 
 
+def roots_of(jobs, db=None) -> tuple:
+    """The root goal of each loaded job, by id, and the rows of the ancestors that were not loaded.
+
+    A job's root is found by climbing `parent`: a `plan`, or a job with no parent. A check has the job it checks as its
+    parent, so it is under the same goal. Ancestors that are not in `jobs` are read in batches, one round for each
+    level up and at most CLIMB rounds, with a read-only `db`; with none, only the loaded rows are used. A parent that
+    is missing, or a chain that ends before the top, makes the highest known ancestor the root. In a cycle the lowest
+    id in it is the root, so that every job in it agrees."""
+    known = {j["id"]: j for j in jobs}
+    extra, absent = {}, set()
+    for _ in range(CLIMB if db is not None else 0):
+        want = sorted({j["parent"] for j in known.values()} - {None} - known.keys() - absent)
+        if not want:
+            break
+        for at in range(0, len(want), 400):
+            part = want[at:at + 400]
+            for row in db.execute("SELECT id, parent, kind, state, title, created, epic FROM jobs WHERE id IN "
+                                  f"({','.join('?' * len(part))})", part):
+                extra[row["id"]] = known[row["id"]] = dict(row)
+        absent |= set(want) - known.keys()
+    roots = {}
+    for job in jobs:
+        path, at = [], job
+        while True:
+            path.append(at["id"])
+            up = at["parent"]
+            if up is None or up not in known:
+                roots[job["id"]] = at["id"]
+                break
+            if up in path:
+                roots[job["id"]] = min(path[path.index(up):])
+                break
+            at = known[up]
+    return roots, extra
+
+
 def snapshot(realm, now=None, is_alive=alive, cache=None) -> dict:
     """The ledger as the view needs it, with one row for each window and each helper. A dead worker stays listed, as
     `lost`, only if its window is still open or it holds a job."""
@@ -167,6 +206,7 @@ def snapshot(realm, now=None, is_alive=alive, cache=None) -> dict:
         for job in jobs:
             job["why"] = ledger.waiting_for(db, job, realm.day_budget_usd) if job["state"] == "queued" else ""
             job["state"] = ledger.shown_state(db, job, job["why"])
+        roots, ancestors = roots_of(jobs, db)
         goals = [j["id"] for j in jobs if j["kind"] == "plan"]
         kids = {r[0]: (r[1], r[2] or 0) for r in db.execute(
             f"SELECT parent, COUNT(*), SUM(state IN ('done', 'failed', 'cancelled', 'review')) FROM jobs"
@@ -214,7 +254,7 @@ def snapshot(realm, now=None, is_alive=alive, cache=None) -> dict:
     skip = {h["name"] for h in helpers}  # a helper that also says hello as a worker has the one row
     return {"now": now, "jobs": jobs, "workers": workers, "spent": spent, "done": done, "writes": writes,
             "rows": window_rows(realm, opened, workers, busy, now, skip), "helpers": helpers,
-            "requests": requests_of(jobs, kids, now)}
+            "requests": requests_of(jobs, kids, now), "roots": roots, "ancestors": ancestors}
 
 
 def window_rows(realm, opened, workers, busy, now, skip=()) -> list:
@@ -265,6 +305,67 @@ def order_rows(rows, by):
     return sorted(rows, key=lambda r: r["state"] not in TROUBLE)
 
 
+def leaf_key(leaf, by) -> tuple:
+    """How a row sorts among its siblings. `need`: a row in trouble first, then by state, then oldest. `cost`: the
+    biggest spender first. `new`: the newest first. The name last, so the order never changes between refreshes."""
+    at, name = leaf["id"] or 0, leaf["name"]
+    if by == "cost":
+        return -leaf["cost"], at, name
+    if by == "new":
+        return -at, name
+    state = leaf["state"]
+    return state not in NEEDY, ORDER.get(state, WINDOW_ORDER.get(state, 5)), at, name
+
+
+def plant(leaves, by) -> list:
+    """The tree of leaf rows: level, then goal (job), then queue (state), then type (kind). A level is `central`
+    first, then each epic by name. Below a level, each group sorts by its best member, so that trouble in a group puts
+    the group first. Rows with no job are the last group of their level. A queue with one type is joined with it."""
+    def best(group):
+        return min(leaf_key(leaf, by) for leaf in group)
+
+    def split(group, field):
+        parts = {}
+        for leaf in group:
+            parts.setdefault(leaf[field], []).append(leaf)
+        return [(key, parts[key]) for key in sorted(parts, key=lambda k: (best(parts[k]), str(k)))]
+
+    def queue(state, group):
+        kinds, word = split(group, "kind"), SHOWN.get(state) or state
+        put = lambda part: [{"kind": "leaf", "leaf": leaf} for leaf in sorted(part, key=lambda l: leaf_key(l, by))]
+        if len(kinds) == 1:
+            return {"kind": "group", "state": state, "label": f"{word} > {kinds[0][0]} ({len(group)})",
+                    "kids": put(group)}
+        return {"kind": "group", "state": state, "label": f"{word} ({len(group)})", "kids": [
+            {"kind": "group", "state": "", "label": f"{kind} ({len(part)})", "kids": put(part)}
+            for kind, part in kinds]}
+
+    out = []
+    for level in sorted({leaf["level"] for leaf in leaves}, key=lambda e: (e != CENTRAL, e)):
+        here = [leaf for leaf in leaves if leaf["level"] == level]
+        goals = sorted(((r, g) for r, g in split(here, "root") if r is not None), key=lambda p: (best(p[1]), p[0]))
+        kids = []
+        for root, group in goals:
+            solo = all(leaf["own"] for leaf in group)  # nothing but the goal's own row: that row has the title
+            for leaf in group:
+                leaf["above"] = leaf["own"] and not solo  # else the goal's line has it, and the row says so
+            kids.append({"kind": "goal", "root": root, "solo": solo,
+                         "kids": [queue(s, g) for s, g in split(group, "state")]})
+        plain = [leaf for leaf in here if leaf["root"] is None]
+        if plain:
+            kids.append({"kind": "group", "state": "", "label": f"no job ({len(plain)})",
+                         "kids": [queue(s, g) for s, g in split(plain, "state")]})
+        out.append({"kind": "level", "label": f"{level} ({len(here)})", "kids": kids})
+    return out
+
+
+def depth(node, units=0) -> int:
+    """The most branch units a row of this tree has: a level has none, each line below it one more than its parent."""
+    if node["kind"] == "leaf":
+        return units
+    return max((depth(kid, units + 1) for kid in node["kids"]), default=units)
+
+
 def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, status=False):
     """Returns (style, text) lines, the rows you can select and the line the first table row is on.
 
@@ -288,7 +389,8 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
     helpers = snap["helpers"]
     held = [r["job"] for r in rows + helpers if r.get("job")]  # on a window's row or a helper's, so not under JOBS
     on_window = {j["id"] for j in held}
-    asked = {q["id"] for q in snap["requests"]}  # listed under REQUESTS, so not again under JOBS
+    requests = {q["id"]: q for q in snap["requests"]}
+    asked = set(requests) if status else set()  # listed under REQUESTS, so not again under JOBS
     jobs = [j for j in rank(snap["jobs"], by) if j["id"] not in on_window | asked and not (
         j["state"] in ("done", "cancelled") or not status and gone(j, now))]
     checks = checks_of(snap["jobs"])
@@ -310,13 +412,13 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
         need = "needs your yes" if write["state"] == "asked" else "check by hand: may have happened"
         add("bad", f" {'▶' if fancy else '>'} D{write['id']} {write['action']} for #{write['job']} {need}"
                    f"   fleet decide {realm.name} {write['id']}")
-    if snap["requests"]:
+    if snap["requests"] and status:  # the live view has these as the goals of its tree
         lines.append(("rule" if fancy else "title", look.rule("REQUESTS  oldest first", width, fancy)))
-    for ask in snap["requests"]:
+    for ask in snap["requests"] if status else ():
         bad = "bad" if ask["state"] in ("review", "stalled") else ""
         add(bad, f" {ask['n']:>2}. #{ask['id']:<4} {look.ago(now - ask['created']):>8}  {clean(ask['how'])}: "
                  f"{clean(ask['title'])}", " " * 8)
-    if fancy:
+    if fancy and status:
         lines.append(("rule", look.rule("WINDOWS", width, fancy)))
     shown = [*rows, *helpers, *jobs]  # MODEL and EPIC take what their longest value needs, up to a limit
     mw = min(max([5, *(len(x.get("label") or "") for x in shown)]), MODEL_W)
@@ -340,17 +442,53 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
     first, items = len(lines), []
     said = [] if status else [j["now"] for j in snap["jobs"] if j["state"] == "running" and j.get("now")]
     said += [] if status else [t["now"] for j in snap["jobs"] if j["state"] == "running" for t in j.get("tasks", ())]
+    leaves = []  # the live view's rows, each with the goal it is under; a row with no job has no goal
+    if not status:
+        roots = snap.get("roots") or roots_of(snap["jobs"])[0]
+        for row in rows:
+            job = row["job"]
+            leaves.append({"src": "row", "item": row, "job": job, "state": row["state"], "name": row["name"],
+                           "level": row.get("epic") or CENTRAL, "kind": job["kind"] if job else launcher.role_of(
+                               row["name"]) or "window"})
+        for helper in helpers:
+            job = helper.get("job")
+            state = helper["state"] if not job or helper["state"] != "up" else job["state"]
+            leaves.append({"src": "helper", "item": helper, "job": job, "state": state, "name": helper["name"],
+                           "level": CENTRAL, "kind": job["kind"] if job else "helper"})
+        for job in jobs:
+            leaves.append({"src": "job", "item": job, "job": job, "state": job["state"], "name": job["worker"],
+                           "level": job["epic"] or CENTRAL, "kind": job["kind"]})
+        for leaf in leaves:
+            job = leaf["job"]
+            leaf.update(id=job["id"] if job else None, cost=job["cost"] if job else 0,
+                        root=roots.get(job["id"], job["id"]) if job else None)
+            leaf["own"] = bool(job) and leaf["root"] == job["id"]
+    nodes = plant(leaves, by)
+    deep = max((depth(node) for node in nodes), default=0)
     room = size - plen - JOB_MIN - 1  # what NOW may take, so that JOB keeps its least
     nw = min(max(map(len, said)), room, max(12, (size - plen) * 2 // 5)) if said and room >= 12 else 0  # NOW column
 
+    def longest(leaf):  # the cells of JOB text a row would like, to keep the indent from wrapping a title
+        job = leaf["job"] or {}
+        text = clean(job["note"] if job.get("note") else shown_title(job)) if job else ""
+        return len(text) + (len(clean(job["why"])) + 3 if job.get("why") else 0) + (0 if cols else mw + ew + 2)
+
+    want = max(JOB_MIN, min(40, max(map(longest, leaves), default=0)) + 1)
+    spare = size - plen - want - (nw + 1) * bool(nw)  # what the indent may take: it gives way before JOB does
+    unit = next((u for u in (3, 2, 1) if u * deep <= spare), 0)
+
     def entry(state, name, job=None, note="", since=None, select=None, now_text="", left="", tag=None, goes=True,
-              one=False):
+              one=False, guide="", cont="", own=False):
         """One table row: its state word, its name, and what it holds. A job may also come without a window. `tag`
         is the (model, epic) of a row that has them: a cell of its own, or the start of the JOB text if narrow.
-        `goes` is whether Enter can go to its window; `one` cuts the row to one line instead of wrapping it."""
+        `goes` is whether Enter can go to its window; `one` cuts the row to one line instead of wrapping it. `guide`
+        is the tree branch at the start of the JOB text, `cont` what a wrapped line has in its place. `own` is the
+        row of a goal: its title is on the goal's line above, so the row does not say it again."""
         job = job or {}
         why = f"[{clean(job['why'])}] " if job.get("why") else ""
         body = clean(job["note"] if job.get("note") else shown_title(job)) if job else note
+        if own:
+            body = clean(job["note"]) if job.get("note") else "(the goal above)"
         bad = "bad" if why.startswith(("[blocked", "[day", "[no")) else "dim"
         ident = f"{job['id']:>4}" if job else " " * 4
         cost = f"{job['cost']:>6.2f}" if job else " " * 6
@@ -364,46 +502,92 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
         prefix = (f"{head}{SHOWN.get(state, state):<{STATE_W}} {since}{attempt} {cost}  "
                   + f"{left:<7}" * eta + f"{fit(clean(name).rpartition('.')[2], NAME_W)} {cells}")
         text = f"{why}{epic}{body}"
+        base, prefix = look.width(prefix), prefix + (guide if text.strip() else "")  # no branch to nothing
         style = f"job:{state}:{len(head)}:{len(prefix)}:{len(why)}:{len(epic)}:{bad}"
         start, cut = len(lines), size - nw - 1 if nw else size
         if one:
             lines.append((style, fit(clean(prefix + text), cut)))
         else:
-            add(style, prefix + text, " " * look.width(prefix), "name", cut)
+            add(style, prefix + text, " " * base + cont, "name", cut)
         if nw and now_text:
             pad = fit(lines[start][1], cut)
             lines[start] = (f"{style}:{len(pad) + 1}", f"{pad} {fit(clean(now_text), nw).rstrip()}")
         if select is not None:
             items.append((select, start, len(lines), goes))
 
-    for row in rows:
+    def put_row(row, guide="", cont="", own=False):
         job = row["job"]
         since = job["started"] if job and row["state"] in ("running", "stalled") else None
         entry(row["state"], row["name"], job, since=since, select=row, now_text=job.get("now", "") if job else "",
               left=eta_of(job, now) if job and not status else "",
-              tag=(row.get("label", ""), row.get("epic") or CENTRAL))
+              tag=(row.get("label", ""), row.get("epic") or CENTRAL), guide=guide, cont=cont, own=own)
         for task in (job or {}).get("tasks", ()) if not status and row["state"] == "running" else ():
-            entry("child", "", note=f"  |_ {task['text']}", now_text=task["now"], one=True)
+            entry("child", "", note=f"  |_ {task['text']}", now_text=task["now"], one=True, guide=cont)
         if items and items[-1][0] is row:  # the selection covers its nested rows, so they scroll with it
             items[-1] = (*items[-1][:2], len(lines), items[-1][3])
-    for helper in helpers:  # a helper's own job (the reader's lookup) is on its row; it runs no model
+
+    def put_helper(helper, guide="", cont="", own=False):  # a helper's own job (the reader's lookup) is on its row
         job = helper.get("job")
         state = helper["state"] if not job or helper["state"] != "up" else job["state"]
         since = job["started"] if job and state in ("running", "stalled") else job and job["created"]
         entry(state, helper["name"], job, note=NOTES.get(helper["state"], ""), since=since, tag=("", CENTRAL),
-              now_text=job.get("now", "") if job else "", select=helper, goes=bool(helper["worker"]))
-    if jobs:
-        lines.append(("rule" if fancy else "title", look.rule("JOBS", width, fancy)))
-    for job in jobs:
+              now_text=job.get("now", "") if job else "", select=helper, goes=bool(helper["worker"]), guide=guide,
+              cont=cont, own=own)
+
+    def put_job(job, guide="", cont="", own=False):
         since = job["started"] if job["state"] in ("running", "stalled") else job["finished"] or job["created"]
         item, name = job, job["worker"]
         if job["state"] == "checking":  # its builder is free: say who reviews it, and Enter goes to that window
             check = checks.get(job["id"], {})
-            item = dict(job, note=f"{built_note(job, checks)}: {clean(job['title'])}",
+            item = dict(job, note=built_note(job, checks) + ("" if own else f": {clean(job['title'])}"),
                         worker=check.get("worker", "") if check.get("state") == "running" else "")
             name = ""
         entry(job["state"], name, item, since=since, select=item, now_text=job.get("now", ""),
-              tag=(job.get("label", ""), job["epic"] or CENTRAL))
+              tag=(job.get("label", ""), job["epic"] or CENTRAL), guide=guide, cont=cont, own=own)
+
+    def goal_line(root, solo):
+        """The line of a goal: what REQUESTS says, for any job that has children in view, ended or not. With no
+        children in view its own row has the title, so the line leaves it out."""
+        job = by_id.get(root) or snap.get("ancestors", {}).get(root) or {}
+        ask = requests.get(root)
+        how = ask["how"] if ask else job.get("why") or job.get("state", "")
+        num = f"{ask['n']:>2}." if ask else "   "
+        when = look.ago(now - job["created"]) if job.get("created") else ""
+        text = f"{num} #{root:<4} {when:>8}  {clean(how)}" + ("" if solo else f": {clean(job.get('title', ''))}")
+        return text, "bad" if job.get("state") in ("review", "stalled") else ""
+
+    def walk(group, stack):
+        for at, node in enumerate(group):
+            here = [*stack, at == len(group) - 1]
+            if node["kind"] == "level":
+                lines.append(("head", look.rule(node["label"], width, fancy)))
+            elif node["kind"] == "leaf":
+                leaf = node["leaf"]
+                put = {"row": put_row, "helper": put_helper, "job": put_job}[leaf["src"]]
+                put(leaf["item"], look.branch(here, unit, fancy), look.branch(here, unit, fancy, False),
+                    leaf.get("above", False))
+            else:
+                lead = " " + look.branch(here, 2 if size < 60 else 3, fancy)
+                if node["kind"] == "goal":
+                    text, style = goal_line(node["root"], node["solo"])
+                    add(style, lead + text, " " * (look.width(lead) + 8), limit=size)
+                else:
+                    add(look.STYLE.get(node["state"]) or "dim", lead + node["label"], " " * look.width(lead))
+            if node["kind"] != "leaf":
+                walk(node["kids"], [] if node["kind"] == "level" else here)
+
+    by_id = {j["id"]: j for j in snap["jobs"]}
+    if status:
+        for row in rows:
+            put_row(row)
+        for helper in helpers:
+            put_helper(helper)
+        if jobs:
+            lines.append(("rule" if fancy else "title", look.rule("JOBS", width, fancy)))
+        for job in jobs:
+            put_job(job)
+    else:
+        walk(nodes, [])
     if status:
         over = sorted((j for j in snap["jobs"] if j["state"] in ("done", "cancelled")),
                       key=lambda j: -(j["finished"] or j["created"]))

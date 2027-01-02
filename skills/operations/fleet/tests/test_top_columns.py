@@ -1,6 +1,7 @@
 """`fleet top`: the MODEL and EPIC columns, what `checking` says, and one row for the reader."""
 import json
 import os
+import re
 import time
 
 from .helpers import RAW, RealmCase
@@ -66,7 +67,7 @@ class ModelAndEpicTest(ColumnsCase):
         idle = next(t for t in lines if " dispatcher1 " in t + " ")
         self.assertEqual(run.index("sonnet-5-5/high"), head.index("MODEL"))
         self.assertEqual(run.index(EPIC), head.index("EPIC"))
-        self.assertEqual(run.index("build it"), head.index("JOB"))
+        self.assertRegex(run[head.index("JOB"):], r"^[|+`\- ]*build it")  # the tree branch, if any, is inside JOB
         self.assertEqual(run.index("Bash pytest"), head.index("NOW"))
         self.assertGreaterEqual(head.index("NOW") - head.index("JOB"), 30)
         self.assertNotIn(f"{EPIC}.worker1", run)  # the epic is in its column, not in the name or before the title
@@ -105,7 +106,7 @@ class ModelAndEpicTest(ColumnsCase):
         self.b.claim(f"{EPIC}.worker1", "worker", epic=EPIC)
         for width in (80, 100):
             _, lines, _, styled = self.draw(width)
-            text = " ".join("\n".join(lines).split())  # the text wraps, so compare it as words
+            text = " ".join(re.sub(r"[+`]- |\|", "", "\n".join(lines)).split())  # wrapped, and with no tree branches
             self.assertNotIn("MODEL", text)
             self.assertIn(f"worker1 sonnet-5-5/high {EPIC}: build it", text)
             self.assertIn("worker2 sonnet-5-5/high central", text)  # an idle row too
@@ -199,7 +200,7 @@ class ReaderTest(ColumnsCase):
         return self.b.claim("reader", "reader")
 
     def rows(self, lines):
-        return [t for t in lines if " reader " in t + " "]
+        return [t for t in lines if " reader " in t + " " and not re.search(r"\(\d+\)$", t)]  # not a group line
 
     def test_an_idle_reader_has_one_row_the_helper_row(self):
         self.hello("reader")

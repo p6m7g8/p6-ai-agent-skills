@@ -39,19 +39,56 @@ row, the helper row, which also shows its lookup; a live reader with no helper r
 window row. A job in `checking` is built and its worker is free: its row says `built; checker1 is reviewing it` (or
 `built; waits for a checker`) and names no worker, and the checker's row says `reviewing #N: title`. Display only.
 A running job is shown on its window's row only. Jobs with no window (queued, checking, held, review, a stalled one
-with no row, a failed one) are listed under JOBS with the reason they wait. A failed job leaves the screen 10 seconds
-after it failed, decided when the screen is drawn; `review` and `held` stay. `fleet status` (and the Slack
-`status`) prints the same view with every failed job, plus the finished jobs, and is the only one main reads.
+with no row, a failed one) have a row of their own, with the reason they wait. A failed job leaves the screen 10
+seconds after it failed, decided when the screen is drawn, and the groups it leaves empty go with it; `review` and
+`held` stay. `fleet status` (and the Slack `status`) prints the old flat view: REQUESTS, the table of windows and
+helpers, JOBS with every failed job, then the finished jobs. It is the only one main reads, so it does not change.
 Live content fills the window and the help bar is on its last line. Long window and job titles wrap, never cut; a
 nested `|_` row is one line, cut to fit the JOB column. When the window is too short for it all, a line says how many
-lines are out of sight above and/or below (blank padding is not counted). Every window and helper row can be selected
-with up/down, and a window row's selection covers its nested rows. Enter goes to the window of a row that has one and
-does nothing on a helper without one. A selected row taller than the room shows its start.
+lines are out of sight above and/or below (blank padding is not counted). The header and the column head stay on the
+screen. Every window and helper row can be selected with up/down, and a row's selection covers its nested rows. Group
+lines cannot be selected. Enter goes to the window of a row that has one and does nothing on a helper without one. A
+selected row taller than the room shows its start.
 
-REQUESTS lists the user's goals that have not ended, oldest first (by id), numbered, with when each came, its state
-(`planning now`, `waits for its N jobs, K ended`, `queued` or why it waits, `needs you: review`) and its title. A goal
-is a `plan` job, or a job given directly with no parent; an item from outside that is still `held` is not one, and stays
-under JOBS. A goal listed there is not repeated under JOBS. A running job shows an ETA: the median of the run times
+The live view is one tree in place of the separate REQUESTS, window table and JOBS. From the outside in:
+
+1. **level**: where the work runs. `central` (no epic) first, then each epic by name. The level's line has the count
+   of rows under it.
+2. **job**: the goal the work belongs to. Climbing `parent` from a job reaches its root, a `plan` or a job with no
+   parent; a check is under the goal of the job it checks. A goal's line is what REQUESTS used to say: its queue number
+   (oldest first; blank for an item that is not a request, such as one from outside that is still `held`), `#id`, its
+   age, its state (`planning now`, `waits for its N jobs, K ended`, `queued` or why it waits, `needs you: review`) and
+   its title. Windows and helpers that hold no job are the last group of their level, `no job`.
+3. **queue**: the state shown, with a count: running, checking, queued, waiting, held, review, stalled, failed; for
+   rows with no job, idle, lost, starting, up (shown as `running`), dead, `not started`.
+4. **type**: the job's kind (plan, work, check, research, lookup), or for a window or helper with no job its role
+   (`worker`, `checker`, `dispatcher`, `top`, `helper`).
+
+The leaves are the rows, with the same cells as before. A queue with a single type is joined with it on one line
+(`running > work (1)`); a queue with several has one line for each type. A goal that is itself a row (a plan running
+on a dispatcher, a goal in review or stalled, a direct job) keeps that row and can be selected. Its title is printed
+once: on the goal's line if the goal has other rows under it (its own row then says `(the goal above)`), else on its
+own row, and the goal's line leaves it out. Each goal, live job, window and helper has exactly one row, except that
+a dispatcher running several plans has one for each. A goal can have a line in more than one level, once for each
+level that has rows of it.
+
+Branches are ASCII (`+-`, `|`, `` `- ``) in plain mode and box-drawing characters when fancy. A row's branch is drawn at
+the start of its JOB text, so that every column stays under its heading at every depth. On a narrow window the indent
+shrinks, a step at a time to nothing, before the JOB text gives up room; the columns give way as before. Group
+lines are not affected by the columns.
+
+Sort `s` orders the groups below a level, and the rows in them, using the best member of each group. `need`: a group
+with a lost, dead, stalled, held or review row comes first, then by state, then oldest. `cost`: the biggest spender
+first. `new`: the newest first. Ties end on the row's name, so nothing moves between refreshes unless something
+changed. The levels keep their order and `no job` stays last.
+
+`snapshot` loads only the live jobs and the last 200 ids, so a goal may not be loaded. It reads the missing parents
+with a read-only query, one batch for each level up and at most 30 rounds, and keeps them in `ancestors` for the
+goal's line; `roots` maps each job to its root. A missing parent makes the highest known ancestor the root. In a
+parent cycle the lowest id in it is the root, so every job in it agrees. An ended goal with live jobs under it has its
+line with its title, and no row.
+
+A running job shows an ETA: the median of the run times
 of the last 20 done jobs of the same kind and model, at least 3 of them, else nothing. A run is timed from its last
 `started by` event to the next event of that job, so the wait for a claim and for a checker is not in it, and failed or
 lost runs (which are followed by a later start) are not. It shows as `~4m` left, and `late` when the run has passed the

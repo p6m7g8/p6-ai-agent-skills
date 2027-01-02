@@ -2,6 +2,7 @@
 import fcntl
 import json
 import os
+import re
 import time
 
 from .helpers import RealmCase
@@ -47,7 +48,8 @@ class RowsTest(RealmCase):
         text = self.text(snap)
         self.assertEqual(len([t for t in text.split("\n") if "busy job" in t and "worker1" in t]), 1)
         for name in names:
-            self.assertEqual(sum(f" {name} " in f"{t} " for t in text.split("\n")[1:]), 1, name)
+            rows = [t for t in text.split("\n")[1:] if not re.search(r"\(\d+\)$", t)]  # not a group line
+            self.assertEqual(sum(f" {name} " in f"{t} " for t in rows), 1, name)
         self.assertRegex(text, r"(?m)^ X +lost .* checker1")
         self.assertNotIn("RECENT", text)
         self.assertNotIn("Workers", text)
