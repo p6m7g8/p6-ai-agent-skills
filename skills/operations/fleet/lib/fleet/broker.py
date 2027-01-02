@@ -11,7 +11,7 @@ import stat
 import threading
 import time
 
-from . import handover, intake, launcher, ledger
+from . import handover, hlog, intake, launcher, ledger
 from .gate import NO_PR, Gate, Refused, check_requests, noted
 from .handover import clean
 from .ledger import ENDED
@@ -102,6 +102,44 @@ def said(verdict) -> str:
         room, left = room - size, left - 1
     lines = [f"{n}. {one if len(one) <= share else one[:share - 3] + '...'}" for n, one in enumerate(items, 1)]
     return "\n".join(lines + ([f"(and {hidden} more not shown)"] if hidden > 0 else []))
+
+
+LOGGED = ("submit", "claim", "finish", "cancel", "retry", "accept", "decide", "retire", "quit")
+# the shapes of the names the fleet itself gives: reader, slack, main, terminal, worker2, epic.checker1
+NAME = re.compile(r"(?:[a-z][a-z0-9-]{1,19}\.)?[a-z]{1,12}[0-9]{0,3}")
+STATES = ("approved", "denied", "asked", "written", "unsure", "expired", "running")
+
+
+def describe(op, request, reply):
+    """One log line for a call that changes something, or None. Ids, kinds, and states only: never a title, prompt,
+    result, or reason, as those may hold text from outside."""
+    if op not in LOGGED or not isinstance(request, dict):
+        return None
+    job = f"#{hlog.num(request.get('job_id'))}"
+    if not reply.get("ok"):
+        return f"{op} refused or failed {job if 'job_id' in request else ''}".strip()
+    value = reply.get("value")
+
+    def name(key):
+        given = request.get(key)
+        return given if isinstance(given, str) and NAME.fullmatch(given) else "?"
+    if op == "submit":
+        return f"submit #{hlog.num(value)} {hlog.word(request.get('kind'), KINDS)}"
+    if op == "claim":
+        if not isinstance(value, dict):
+            return None  # nothing was ready: not a change
+        return f"claim #{hlog.num(value.get('id'))} {hlog.word(value.get('kind'), KINDS)} by {name('worker')}"
+    if op == "finish":
+        return f"finish {job} {'ok' if request.get('ok') is True else 'failed'}"
+    if op == "decide":
+        state = hlog.word(value, STATES)
+        return (f"decide D{hlog.num(request.get('write_id'))} {'yes' if request.get('yes') is True else 'no'}"
+                f" by {name('by')}: {state}")
+    if op == "retire":
+        return f"retire {name('name')}"
+    if op == "quit":
+        return "quit asked"
+    return f"{op} {job}"
 
 
 def check_epic(name):
@@ -551,6 +589,7 @@ class Broker(Gate):
 
     def _retry(self, job, why, runner=False):
         """Run again, unless it may have written something or has used its attempts."""
+        hlog.say(self.realm, "broker", f"job #{hlog.num(job['id'])} went wrong on attempt {hlog.num(job['attempt'])}")
         self.db.execute("UPDATE jobs SET feedback = ?, reasons = ? WHERE id = ?",
                         (why[:4000], json.dumps(self._keep(job, why[:4000], runner)), job["id"]))
         if job["wrote"]:
@@ -918,6 +957,7 @@ ADMIN_OPS = {"findings", "submit", "claim", "beat", "finish", "cancel", "retry",
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
+        op, request = None, {}
         try:
             request = json.loads(self.rfile.readline(MAX_LINE))
             op = request.pop("op")
@@ -926,6 +966,12 @@ class Handler(socketserver.StreamRequestHandler):
             reply = {"ok": True, "value": getattr(self.server.broker, op)(**request)}
         except (Refused, ValueError, KeyError, TypeError, AttributeError) as exc:
             reply = {"ok": False, "error": str(exc) or type(exc).__name__}
+        try:  # the log must never change an answer
+            line = describe(op, request, reply)
+            if line:
+                hlog.say(self.server.broker.realm, "broker", line)
+        except Exception:
+            pass
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             self.wfile.write(json.dumps(reply).encode() + b"\n")
 
@@ -968,6 +1014,7 @@ def serve(realm):
     except BlockingIOError:
         raise Refused(f"a broker for {realm.name} is already running") from None
     launcher.mark_lock(hold, str(os.getpid()))
+    hlog.say(realm, "broker", f"started, pid {os.getpid()}")
     with Server(realm.socket, broker) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         while True:
@@ -977,4 +1024,5 @@ def serve(realm):
             if broker.stop.wait(10):
                 time.sleep(0.2)  # let the answer to `quit` go out
                 launcher.mark_lock(hold, "stopped")
+                hlog.say(realm, "broker", "stopped")
                 return

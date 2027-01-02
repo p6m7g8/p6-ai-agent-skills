@@ -9,7 +9,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import broker, change, runner, secret
+from . import broker, change, hlog, runner, secret
 from .handover import quiet_git
 
 API = "https://api.github.com"
@@ -113,23 +113,27 @@ def step(realm, ask, token=None, do=draft_pr):
     row = ask("claim_write", group="github", wait=30)
     if row is None:
         return None
+    write = f"D{hlog.num(row['id'])}"
+    hlog.say(realm, "github-writer", f"{write} taken: {hlog.word(row.get('action'), ('github.draft_pr',))}")
     try:
         plain = None
         if token is None:
             token, plain = token_for(realm, row)
         try:
-            ok, result = True, do(realm, row, token)
+            ok, result, how = True, do(realm, row, token), "done"
         except OSError as exc:
             if plain and str(exc).startswith(("GitHub said 403", "GitHub said 404")):
                 raise OSError(f"{exc}; if the plain github token is for another owner, run: fleet login "
                               f"{realm.name} github --owner {plain}") from None
             raise
     except (OSError, KeyError, ValueError, subprocess.SubprocessError, secret.SandboxError) as exc:
-        ok, result = False, f"{type(exc).__name__}: {exc}"
+        ok, result, how = False, f"{type(exc).__name__}: {exc}", f"failed ({type(exc).__name__})"
+    hlog.say(realm, "github-writer", f"{write} {how}")
     try:
         ask("finish_write", write_id=row["id"], ok=ok, result=result)
-    except broker.Refused as exc:
-        print(f"D{row['id']} was already given up on: {exc}", flush=True)  # it stays unsure; later writes still run
+    except broker.Refused:
+        hlog.say(realm, "github-writer", f"{write} was already given up on")
+        print(f"D{hlog.num(row['id'])} was already given up on", flush=True)  # it stays unsure; later writes still run
     return result
 
 
@@ -154,6 +158,7 @@ def loop(realm):
         try:
             step(realm, lambda op, **args: broker.call(realm.socket, op, **args))
             misses = 0
-        except OSError:
+        except OSError as exc:
             misses += 1
+            hlog.say(realm, "github-writer", f"broker did not answer ({type(exc).__name__}), miss {misses} of 5")
             time.sleep(1)
