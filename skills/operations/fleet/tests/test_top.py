@@ -4,6 +4,7 @@ from unittest import mock
 
 from .helpers import RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, ledger, look, top
 
 
@@ -13,21 +14,22 @@ class TopTest(RealmCase):
             top.snapshot(self.realm)
 
     def test_view_shows_trouble_first_and_spots_dead_workers(self):
-        b = broker.Broker(self.realm)
+        b = EpicBroker(self.realm)
         self.addCleanup(b.db.close)
         for title in ("first", "second\x1b[31m"):
             b.submit(title, "p")
-        b.hello("worker1", "worker", 999)
-        b.claim("worker1", "worker")
+        b.hello("testing.worker1", "worker", 999)
+        b.claim("testing.worker1", "worker")
         snap = top.snapshot(self.realm, is_alive=lambda pid: False)
         lines, jobs, _ = top.render(self.realm, snap, 100)
-        self.assertEqual(jobs[0][0]["state"], "lost")
+        order = [r[0]["state"] for r in jobs if r[0].get("id")]  # the helpers of the central level come first
+        self.assertEqual(order, ["lost", "queued"])
         self.assertTrue(all(len(text) < 100 and "\x1b" not in text for _, text in lines))
         snap = top.snapshot(self.realm, now=time.time() + 90, is_alive=lambda pid: True)
         self.assertEqual({j["state"] for j in snap["jobs"]}, {"stalled", "queued"})
 
     def test_cost_per_job_counts_only_today(self):
-        b = broker.Broker(self.realm)
+        b = EpicBroker(self.realm)
         self.addCleanup(b.db.close)
         for title in ("old", "new"):
             b.submit(title, "p")
@@ -38,11 +40,11 @@ class TopTest(RealmCase):
         self.assertIn("$3.00 per job finished today", lines[2][1])
 
     def test_top_only_reads_and_binds_no_key_that_acts(self):
-        b = broker.Broker(self.realm)
+        b = EpicBroker(self.realm)
         self.addCleanup(b.db.close)
         b.submit("goal", "p")
-        b.hello("worker1", "worker", 1)
-        b.claim("worker1", "worker")
+        b.hello("testing.worker1", "worker", 1)
+        b.claim("testing.worker1", "worker")
 
         def dump():
             return [list(map(tuple, b.db.execute(f"SELECT * FROM {t}"))) for t in ("jobs", "events", "writes", "spend")]
@@ -66,16 +68,16 @@ class TopTest(RealmCase):
             def focus(self, name):
                 calls.append(name)
 
-        keys[:] = [ord(c) for c in "sasasa"] + [curses.KEY_DOWN, curses.KEY_UP, 10, ord("q")]
+        keys[:] = [ord(c) for c in "sasasa"] + [curses.KEY_DOWN] * 3 + [curses.KEY_UP, curses.KEY_DOWN, 10, ord("q")]
         with mock.patch.object(curses, "curs_set"), mock.patch.object(curses, "has_colors", return_value=False), \
                 mock.patch.object(curses, "use_default_colors"), \
                 mock.patch.object(curses, "init_pair"), mock.patch.object(curses, "color_pair", return_value=0):
             top._screen(Screen(), self.realm, Windows(), 0)
         self.assertEqual(dump(), before)  # no key submitted, accepted, retried, or decided anything
-        self.assertEqual(calls, ["worker1"])  # the only action is to go to a window
+        self.assertEqual(calls, ["testing.worker1"])  # the only action is to go to a window
 
     def test_view_says_why_each_queued_job_waits(self):
-        b = broker.Broker(self.realm)
+        b = EpicBroker(self.realm)
         self.addCleanup(b.db.close)
         one = b.submit("first", "p")
         b.submit("second", "p", needs=[one])
@@ -83,7 +85,7 @@ class TopTest(RealmCase):
         self.assertEqual({j["id"]: j["why"] for j in snap["jobs"]}, {1: "no worker running", 2: "needs #1"})
         text = "\n".join(t for _, t in top.render(self.realm, snap, 120)[0])
         self.assertIn("[no worker running] first", text)
-        b.hello("worker1", "worker", 1, epic="other")
+        b.hello("testing.worker1", "worker", 1, epic="other")
         self.assertEqual(top.snapshot(self.realm, is_alive=lambda pid: True)["jobs"][1]["why"], "no worker running")
 
     def _finished(self, b, state, title, when, cost=0.5):
@@ -97,7 +99,7 @@ class TopTest(RealmCase):
         self.assertEqual(look.meter(7, 10, 10, False)[2], "warn")
 
     def test_wide_characters_keep_lines_inside_the_width(self):
-        b = broker.Broker(self.realm)
+        b = EpicBroker(self.realm)
         self.addCleanup(b.db.close)
         b.submit("日本語のタイトル 🚀🚀🚀 " * 5, "p")
         self._finished(b, "done", "完了 ✅ " * 20, time.time())
@@ -126,7 +128,7 @@ class TopTest(RealmCase):
         return "\n".join(t for _, t in lines)
 
     def test_closed_workers_vanish_and_lost_ones_show_in_red(self):
-        b = broker.Broker(self.realm)
+        b = EpicBroker(self.realm)
         self.addCleanup(b.db.close)
         for name in ("closed", "opened", "holder", "live"):
             b.hello(name, "worker", 1 if name == "live" else 999)
@@ -143,7 +145,7 @@ class TopTest(RealmCase):
                          {"holder", "live"})
 
     def test_scrolling_keeps_a_long_job_visible_and_the_help_bar_last(self):
-        b = broker.Broker(self.realm)
+        b = EpicBroker(self.realm)
         self.addCleanup(b.db.close)
         for n in range(12):
             b.submit(f"job{n} " + "long name " * 12, "p")

@@ -5,6 +5,7 @@ from unittest import mock
 
 from . import test_flow as flow
 
+from .helpers import EpicBroker
 from fleet import broker, change, handover, ledger, runner
 
 
@@ -180,7 +181,7 @@ class ContinueTest(flow.FlowTest):
         db.execute("ALTER TABLE jobs DROP COLUMN continues")
         db.execute("PRAGMA user_version = 6")
         db.close()
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.assertEqual(self.b.db.execute("PRAGMA user_version").fetchone()[0], ledger.VERSION)
         self.b.submit("t", "p")

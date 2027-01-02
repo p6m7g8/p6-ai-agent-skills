@@ -20,6 +20,7 @@ LOST_AFTER = 120
 MAX_ATTEMPTS = 3
 MAX_PLAN = 12
 MAX_ROUNDS = 3  # plans for one goal; after the last one its dispatcher can only report
+ALONE = ("worker", "checker")  # roles that live only inside an epic
 MAX_HELD = 20
 MAX_REASONS = 6
 MAX_REASON = 4000 - len("checker said: ")  # a retry keeps 4000 characters
@@ -256,13 +257,14 @@ class Broker(Gate):
     def bringable(self, job_id):
         """Finished work of other goals that this goal's dispatcher may bring: done and checked, the same repo, no
         pull request under way or opened, and not brought by a job that is open or done. Newest first. Only ids and
-        the other goal's own title go out, as that one was typed by a person."""
+        the title of the top goal go out, as that one was typed by a person; an epic goal's title is a model's."""
         with self.lock:
             goal = self.job(job_id)
             if goal["kind"] != "plan" or not goal["repo"]:
                 return []
             rows = self.db.execute(
-                "SELECT j.*, g.title AS goal_title FROM jobs j JOIN jobs g ON g.id = j.parent AND g.kind = 'plan'"
+                "SELECT j.*, COALESCE(t.title, g.title) AS goal_title FROM jobs j"
+                " JOIN jobs g ON g.id = j.parent AND g.kind = 'plan' LEFT JOIN jobs t ON t.id = g.parent"
                 " WHERE j.kind = 'work' AND j.state = 'done' AND j.checked = 1 AND j.repo = ? AND j.parent != ?"
                 " AND NOT EXISTS (SELECT 1 FROM writes w WHERE w.job = j.id AND w.state NOT IN ('denied', 'expired'))"
                 " AND NOT EXISTS (SELECT 1 FROM jobs b WHERE b.brings = j.id"
@@ -283,6 +285,11 @@ class Broker(Gate):
     def submit(self, title, prompt, kind="work", repo="", epic="", needs=(), checked=True):
         if kind not in ("plan", "work", "research"):
             raise Refused(f"cannot submit kind {kind!r}")
+        if kind == "plan" and epic:
+            raise Refused("a goal is submitted without an epic: name the epic in the goal's own words, and the "
+                          "global dispatcher routes it")
+        if kind != "plan" and not epic:
+            raise Refused("work and research belong to an epic: give one, or submit a goal without --direct")
         if kind == "research":
             self._may_research(repo, needs)
         if repo and repo not in self.realm.repos:
@@ -290,8 +297,6 @@ class Broker(Gate):
         if not title.strip() or not prompt.strip():
             raise Refused("title and prompt are required")
         check_epic(epic)
-        if epic and kind == "work":
-            raise Refused("an epic's work goes through its dispatcher; submit it without --direct")
         with self.change():
             for need in needs:
                 self.job(need)
@@ -317,7 +322,8 @@ class Broker(Gate):
         with self.change():
             if self.db.execute("SELECT 1 FROM seen WHERE key = ?", (job["key"],)).fetchone():
                 return None
-            waiting = self.db.execute("SELECT COUNT(*) FROM jobs WHERE state = 'held' AND kind = 'work'").fetchone()[0]
+            waiting = self.db.execute("SELECT COUNT(*) FROM jobs WHERE state = 'held' AND kind = 'work'"
+                                      " AND parent IS NULL").fetchone()[0]
             if waiting >= MAX_HELD:  # held questions and lookup answers come from our own plans, so they do not count
                 raise Refused(f"{MAX_HELD} items already wait; accept or cancel some to let more in")
             self.db.execute("INSERT INTO seen VALUES (?, ?)", (job["key"], time.time()))
@@ -329,7 +335,8 @@ class Broker(Gate):
         """A person says what to do with a held item. Their words come first, outside the untrusted block.
 
         A held research question can go as it is, or be replaced by theirs. A held lookup already has its answer, and
-        accepting it lets the jobs that need it read that answer.
+        accepting it lets the jobs that need it read that answer. A held item from outside becomes a goal for the
+        global dispatcher, and it counts as tainted, since the item's text is in its prompt.
         """
         with self.change():
             job = self.job(job_id)
@@ -347,7 +354,12 @@ class Broker(Gate):
                 prompt = f"{goal.strip()}\n\n{job['prompt']}"
             else:
                 raise Refused("say what to do with it")
-            self.db.execute("UPDATE jobs SET prompt = ? WHERE id = ?", (prompt, job_id))
+            if job["kind"] == "work":  # an outside item becomes a goal; its title is the person's, never the item's
+                title = intake.line(handover.clean(goal.strip().split("\n")[0]))[:80]
+                self.db.execute("UPDATE jobs SET prompt = ?, kind = 'plan', checked = 0, tainted = 1, title = ?"
+                                " WHERE id = ?", (prompt, title, job_id))
+            else:
+                self.db.execute("UPDATE jobs SET prompt = ? WHERE id = ?", (prompt, job_id))
             self._set(job_id, "queued", "accepted by a person")
 
     def note(self, text):
@@ -362,9 +374,11 @@ class Broker(Gate):
         return None
 
     def claim(self, worker, role, wait=0.0, epic=""):
-        """Hand out one job of this epic, waiting up to `wait` seconds. No epic means the jobs outside any epic."""
+        """Hand out one job of this epic, waiting up to `wait` seconds. No epic: the global dispatcher or the reader."""
         if role not in KINDS.values():
             raise Refused(f"unknown role {role!r}")
+        if role in ALONE and not epic:
+            raise Refused(f"a {role} works inside an epic; there are no epic-less jobs for it")
         deadline = time.monotonic() + min(float(wait), 60)
         while True:
             with self.change_if_any(role, epic, worker) as job:
@@ -405,7 +419,8 @@ class Broker(Gate):
                     text += f"\n\nWhat was wrong: {row['feedback']}"
                 text += earlier(row, text)
             asked = [f"{w['action']} {w['state']}" for w in writes if w["job"] == row["id"]]
-            found.append({**{key: row[key] for key in ("id", "kind", "title", "state", "continues")}, "text": text,
+            keys = ("id", "kind", "title", "state", "continues", "epic")
+            found.append({**{key: row[key] for key in keys}, "text": text,
                           "writes": asked})
         return found
 
@@ -468,7 +483,7 @@ class Broker(Gate):
             elif job["kind"] == "check":
                 self._verdict(job, result)
             elif job["kind"] == "plan":
-                self._plan(job, result)
+                self._plan(job, result) if job["epic"] else self._route(job, result)
             elif job["kind"] == "lookup":
                 self._set(job_id, "held", "strangers may have written this answer; a person must accept it")
             else:
@@ -504,7 +519,7 @@ class Broker(Gate):
                         f"fleet cancel {name} {job_id}")
         elif job["parent"] is None:  # a planned job's own end belongs to its dispatcher
             title = ""
-            if job["kind"] == "plan":  # only a goal a person typed; outside items are never plans
+            if job["kind"] == "plan":  # a person's words, also for an accepted outside item: never the item's text
                 title = " (" + intake.line(handover.clean(job["title"])).replace('"', "'")[:40] + ")"
             step = {"done": f"read the report with {show}",
                     "failed": f"run {show} and relay it to the user",
@@ -570,6 +585,9 @@ class Broker(Gate):
         try:
             reply = last_json(result)
             steps, report = reply.get("jobs"), reply.get("report")
+            if "epics" in reply:
+                raise Refused("you are an epic's dispatcher: plan jobs for your workers, or give a final report; "
+                              "only the global dispatcher sends goals to epics")
             if report and not steps:
                 if not isinstance(report, str) or not report.strip():
                     raise Refused("a report must be text")
@@ -621,15 +639,64 @@ class Broker(Gate):
             brings = self._brought(step) if kind == "work" else None  # a continued job keeps what the old one brought
             ids.append(self._add(kind, str(step["title"]), prompt, parent=job["id"], epic=epic,
                                  repo=self._repo_of(job, step) if kind == "work" else "", needs=needs,
-                                 checked=int(kind == "work"), brings=brings,
+                                 checked=int(kind == "work"), brings=brings, tainted=job["tainted"],
                                  continues=int(step["continues"][1:]) if "continues" in step else None))
             # By a later round the dispatcher has read private results and strangers' words, so even `free` asks.
-            if kind == "research" and (self.realm.research == "ask" or job["round"]):
+            if kind == "research" and (self.realm.research == "ask" or job["round"] or job["tainted"]):
                 self._set(ids[-1], "held", "a model wrote this web question; a person must accept it")
         self.db.execute("UPDATE jobs SET round = round + 1, base = attempt, result = '', feedback = '', "
                         "reasons = '[]' WHERE id = ?",
                         (job["id"],))
         self._set(job["id"], "queued", f"planned {len(ids)} jobs; comes back when they end")
+
+    def _route(self, job, result):
+        """The global dispatcher ends each round by sending the goal to epics, which bring it back, or with a report."""
+        try:
+            reply = last_json(result)
+            if "jobs" in reply:
+                raise Refused("you are the global dispatcher: send the goal to epics with \"epics\", or give a final "
+                              "report. Only an epic's dispatcher plans jobs")
+            steps, report = reply.get("epics"), reply.get("report")
+            if report and not steps:
+                if not isinstance(report, str) or not report.strip():
+                    raise Refused("a report must be text")
+                self.db.execute("UPDATE jobs SET result = ? WHERE id = ?", (report.strip(), job["id"]))
+                self._set(job["id"], "done", "finished with a report")
+                return
+            if report:
+                raise Refused("give epics or a final report, not both")
+            if job["round"] >= MAX_ROUNDS:
+                raise Refused(f"this goal has used its {MAX_ROUNDS} rounds; finish with a report")
+            if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_PLAN:
+                raise Refused(f"send the goal to 1 to {MAX_PLAN} epics")
+            names = []
+            for at, step in enumerate(steps):
+                if not isinstance(step, dict) or not step.get("title") or not step.get("prompt"):
+                    raise Refused(f"epic {at} needs a title and a prompt")
+                name = step.get("epic")
+                if not isinstance(name, str) or not name:
+                    raise Refused(f"epic {at} needs an epic name")
+                check_epic(name)
+                if name in names:
+                    raise Refused(f"epic {name!r} is named twice; epics run side by side, so give it one goal")
+                names.append(name)
+        except Refused as exc:
+            self._retry(job, str(exc))
+            return
+        taint = int(bool(job["round"] or job["tainted"]))  # its prompt may carry private results or strangers' words
+        for name, step in zip(names, steps):
+            self._add("plan", str(step["title"]), str(step["prompt"]), parent=job["id"], epic=name, repo=job["repo"],
+                      checked=0, tainted=taint)
+        self.db.execute("UPDATE jobs SET round = round + 1, base = attempt, result = '', feedback = '', "
+                        "reasons = '[]' WHERE id = ?", (job["id"],))
+        self._set(job["id"], "queued", f"sent to {len(names)} epics; comes back when they end")
+
+    def open_epics(self):
+        """The names of epics that have a goal which has not ended, for the global dispatcher."""
+        with self.lock:
+            rows = self.db.execute("SELECT DISTINCT epic FROM jobs WHERE kind = 'plan' AND epic != ''"
+                                   " AND state NOT IN ('done', 'failed', 'cancelled', 'review') ORDER BY epic")
+            return [r[0] for r in rows.fetchall()]
 
     def reap(self, now=None):
         """Take back jobs whose runner went silent."""
@@ -674,12 +741,10 @@ class Broker(Gate):
                 raise Refused(f"job {job_id} already ended")
             self._stop(job, "cancelled")
             self._cancel_dependents(job_id)
-            if job["kind"] == "plan":  # its jobs, and their checks, have nobody left to report to
-                mine = "SELECT id FROM jobs WHERE parent = ?"
-                for row in self.db.execute(f"SELECT * FROM jobs WHERE parent = ? OR parent IN ({mine})",
-                                           (job_id, job_id)).fetchall():
-                    if row["state"] not in ENDED:
-                        self._stop(row, f"cancelled with #{job_id}, its goal")
+            for below in ledger.descendants(self.db, job_id) if job["kind"] == "plan" else ():  # at any depth
+                row = self.db.execute("SELECT * FROM jobs WHERE id = ?", (below,)).fetchone()
+                if row["state"] not in ENDED:
+                    self._stop(row, f"cancelled with #{job_id}, its goal")
 
     def _stop(self, job, note):
         if job["state"] == "running":
@@ -699,6 +764,8 @@ class Broker(Gate):
 
     def hello(self, name, role, pid, window=0, epic=""):
         check_epic(epic)
+        if role in ALONE and not epic:
+            raise Refused(f"a {role} works inside an epic; there is no global one")
         with self.change():
             self.db.execute("INSERT OR REPLACE INTO workers VALUES (?, ?, ?, ?, ?, ?)",
                             (name, role, pid, window, time.time(), epic))
@@ -724,8 +791,8 @@ class Broker(Gate):
 
 ADMIN_OPS = {"submit", "claim", "beat", "finish", "cancel", "retry", "offer",
              "accept", "note", "hello", "goodbye", "job", "write", "decide",
-             "claim_write", "finish_write", "outcomes", "history", "bringable", "untold", "told", "alerts", "delivered",
-             "quit",
+             "claim_write", "finish_write", "outcomes", "open_epics", "history", "bringable", "untold", "told",
+             "alerts", "delivered", "quit",
              "retire"}
 
 

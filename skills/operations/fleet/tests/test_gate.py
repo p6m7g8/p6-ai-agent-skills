@@ -3,6 +3,7 @@ import time
 
 from .helpers import RAW, RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, config, gate
 from fleet.gate import Refused
 
@@ -12,7 +13,7 @@ ASK = {"action": "github.draft_pr", "title": "t", "body": "b", "head": "a" * 40,
 class GateBase(RealmCase):
     def start(self, **more):
         self.realm = config.parse({**RAW, "name": "alpha", **more})
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
 
     def setUp(self):

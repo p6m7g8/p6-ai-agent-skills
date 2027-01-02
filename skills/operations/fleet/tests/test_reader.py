@@ -3,6 +3,7 @@ from unittest import mock
 
 from .helpers import RAW, RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, config, reader
 
 ITEM = {"summary": "Board", "start": {"date": "2027-02-01"}, "organizer": {"email": "a@x.test"},
@@ -17,7 +18,7 @@ def plan(**more):
 class ReaderTest(RealmCase):
     def start(self, lookups=("gcal",)):
         self.realm = config.parse({**RAW, "name": "alpha", "lookups": list(lookups), "gws_config": str(self.tmp / "g")})
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.asked = []
 

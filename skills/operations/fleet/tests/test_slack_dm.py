@@ -6,6 +6,7 @@ from unittest import mock
 
 from .helpers import RAW, RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, config, gate, slack_dm
 from fleet.websocket import Closed, WebSocket
 
@@ -62,7 +63,7 @@ class SlackTest(RealmCase):
     def setUp(self):
         super().setUp()
         self.realm = config.parse({**RAW, "name": "alpha", "slack_user": ME})
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.posts = []
         self.bridge = slack_dm.Bridge(self.realm, self.ask, lambda **a: self.posts.append(a), DM)

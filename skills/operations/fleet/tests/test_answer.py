@@ -14,6 +14,7 @@ from .helpers import RAW, ROOT, RealmCase
 from .test_gate import ASK
 from .test_guard import bash, run_guard
 
+from .helpers import EpicBroker
 from fleet import broker, cli, config
 from .test_said import SAID, SHA, Realms, prompt_hook, said
 
@@ -21,7 +22,7 @@ from .test_said import SAID, SHA, Realms, prompt_hook, said
 class CliTest(RealmCase):
     def setUp(self):
         super().setUp()
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.b.submit("t", "p", repo="demo")
         job = self.b.claim("w", "worker")

@@ -3,6 +3,7 @@ import subprocess
 
 from .helpers import RAW, SandboxCase
 
+from .helpers import EpicBroker
 from fleet import broker, change, config, github_writer, runner, sandbox
 
 
@@ -26,7 +27,7 @@ class GithubWriterTest(SandboxCase):
         git(self.src, "fetch", "-q", "origin")
         git(self.src, "remote", "set-head", "origin", "main")
         self.realm = config.parse({**RAW, "name": "alpha", "repos": {"demo": str(self.src)}})
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.sent, self.taken = [], False
 

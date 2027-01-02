@@ -7,6 +7,7 @@ from unittest import mock
 
 from .helpers import RealmCase
 
+from .helpers import EpicBroker
 from fleet import activity, broker, look, top
 
 
@@ -156,7 +157,7 @@ class TrackerTest(RealmCase):
 class ScreenTest(RealmCase):
     def setUp(self):
         super().setUp()
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.b.hello("worker1", "worker", 1)
         self.b.submit("build the thing", "p")

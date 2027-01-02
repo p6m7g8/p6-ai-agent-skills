@@ -210,7 +210,7 @@ class UpTest(OwnerCase):
                 mock.patch.object(cli, "asked_for", lambda *a: []), \
                 mock.patch.object(cli, "background", lambda realm, name: started.append(name)), \
                 contextlib.redirect_stdout(io.StringIO()):
-            cli.open_all(self.realm, SimpleNamespace(), windows)
+            cli.open_all(self.realm, SimpleNamespace(epic=""), windows)
         return started
 
     def test_an_owner_token_alone_starts_the_writer(self):

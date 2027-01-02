@@ -3,13 +3,14 @@ import time
 
 from .helpers import RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, top
 
 
 class QueueTest(RealmCase):
     def setUp(self):
         super().setUp()
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
 
     def draw(self, now=None, width=120, cache=None):

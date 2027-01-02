@@ -10,6 +10,15 @@ iTerm windows                             no window
 +------------------------------+          +----------------------+
 ```
 
+The levels, each talking only to its neighbours:
+
+```text
+main <-> control <-> global dispatcher <-> epic control <-> epic dispatcher <-> epic workers, checkers
+         (top,        (routes a goal       (EPIC.top)        (splits it into     (do and check
+          broker,      to epics)                               jobs)               the jobs)
+          scaler)
+```
+
 - **Broker:** plain code that owns the queue. It is the only writer of the SQLite ledger.
 - **Runner:** waits on the broker, then starts a new Claude for each job. Nothing carries over between jobs.
 - **Checker:** always a different model from the worker. Work counts as done only after a check passes.
@@ -188,6 +197,16 @@ Cancelling a goal also cancels all its open jobs and their checks. A cancelled g
 A dispatcher never sees a lookup answer that a person did not accept. After its first round it has read results, which
 may be private or written by strangers, so its web questions are then `held` even when `research` is `free`.
 
+Goals nest: top goal, epic goal, work, check. The global dispatcher answers a top goal (epic `""`) with
+`{"epics": [{"epic", "title", "prompt"}]}` or `{"report"}`; the broker refuses `jobs` from it and `epics` from an epic's
+dispatcher. Each entry becomes a `plan` job with `parent` = the top goal. Names pass `check_epic`, none repeats in one
+reply, and epics of one reply have no `needs` between them: work that depends on other work belongs in one epic. When
+all its epic goals have ended, the top goal returns to the global dispatcher with their reports, in the same rounds and
+limits as above. An epic's report goes up to it, not to the user, and keeps any access or decision the person must give
+word for word. `roles/router.md` is the global role file and `roles/dispatcher.md` the epic one; the ledger and config
+role name is `dispatcher` for both. `cancel` of a top goal stops everything below it at any depth. Alerts `done`,
+`failed` and `review` go to main only for goals with no parent.
+
 The dispatcher's window shows job control, not the model's transcript (`lib/fleet/board.py`). It prints a header for
 each goal (round, and the jobs that came back), then only a quiet `thinking` line with the time and step count, never
 the reply or tool inputs. One window runs up to 4 planning rounds at once (`launcher.PLAN_SLOTS`), each with its own
@@ -206,25 +225,33 @@ each claimed. Held content is never printed. A display error is dropped, never r
 
 ## Epics
 
-An epic is one larger goal with its own dispatcher, workers, and checkers. They take only that epic's jobs, and nobody
-else does. All of a realm's epics share its broker, day budget, and approvals.
+An epic is one larger goal with its own control window, dispatcher, workers, and checkers. They take only that epic's
+jobs, and nobody else does. All of a realm's epics share its broker, day budget, and approvals. The global dispatcher
+names the epics; the scaler opens their windows. A person may also open or enlarge one by hand:
 
 ```sh
 fleet up p6 --epic search --workers 2
-fleet submit p6 "Search" "Build ..." --epic search
+fleet submit p6 "Search" "Build ..."
 ```
 
-`fleet submit` gives the goal to a dispatcher. `--direct` skips it for one plain job outside any epic. The broker refuses
-direct work in an epic. A goal has one planning round at a time, and any dispatcher of its group may take the next.
+`fleet up REALM` opens only `top` (global control: plain code, not a model) and `dispatcher1`, plus the helpers. It
+refuses `--workers` and `--checkers` without `--epic`, and the broker refuses `hello` and `claim` from a worker or
+checker with no epic. The lookup reader is a helper and stays global. `--epic` opens the global control and dispatcher
+too if they are missing. `max_workers` is a realm-wide ceiling for each role over all epics; the global dispatcher
+does not count toward it, and at most 2 global dispatcher windows open.
+
+`fleet submit` gives the goal to the global dispatcher, which routes it. `--epic` with a goal is refused. `--direct`
+(a person's tool) skips the dispatcher for one plain job and needs `--epic`. `--research` without `--epic` goes to
+the epic `research`. A goal has one planning round at a time,
+and any dispatcher of its group may take the next.
 
 Each window is titled `REALM (role) N [model/effort]`, for example `p6 (worker) 1 [sonnet-5-5/high]`. A window in an
-epic
-group adds the epic name at the end, and `top` is just `p6 (top)`. The model is the one in `models` for that role,
-without `claude-`. The effort is the realm's `efforts` entry for the role, or `default` when there is none. The
-AppleScript sets the session name, but the iTerm profile shows the job name, so each window's own process also writes
-the title to its terminal (`launcher.announce`, only on a terminal) at start and before every job round, and `top`
-does so before curses starts. Only the title changes: the window names (`search.worker1`) stay the keys for focus,
-close, `down --epic`, and the ledger.
+epic group adds the epic name at the end. The control windows are `p6 (control)` and `p6 (control) search`, with no
+number. The model is the one in `models` for that role, without `claude-`. The effort is the realm's `efforts` entry
+for the role, or `default` when there is none. The AppleScript sets the session name, but the iTerm profile shows the
+job name, so each window's own process also writes the title to its terminal (`launcher.announce`, only on a terminal)
+at start and before every job round, and `top` does so before curses starts. Only the title changes: the window names
+(`search.worker1`) stay the keys for focus, close, `down --epic`, and the ledger.
 
 `efforts` in the realm config is optional. It maps any of `dispatcher`, `worker`, and `checker` to `low`, `medium`,
 `high`, `xhigh`, or `max`, and a job run by that role passes it to Claude as `--effort`. A role without an entry passes
@@ -232,12 +259,13 @@ no flag, so Claude uses its own default.
 
 ## Scaling
 
-`--workers` and `--checkers` are how many windows to start with. The scaler, which `up` starts, checks every 10 seconds
-and opens more dispatchers, workers, and checkers when ready jobs wait. Plain code decides; no model is involved.
+`fleet up REALM` starts only the global control and dispatcher. With `--epic NAME` it also opens that epic's control,
+dispatcher, and `--workers` workers and `--checkers` checkers (1 each by default); without `--epic` it refuses both
+flags. The scaler, which `up` starts, checks every 10 seconds and opens more dispatchers, workers, and checkers inside
+epics when ready jobs wait. Plain code decides; no model is involved.
 
-- It works per group (epic, or none) and role, and only in a group that already has windows. It never reopens a group
-  closed by
-  `fleet down --epic`.
+- It works per group (epic, or none) and role. It opens an epic's control window, dispatcher, workers, and checkers by
+  itself when the epic has ready jobs. It never reopens a group closed by `fleet down --epic`.
 - A dispatcher plans up to 4 goals at once. Plans usually take 30 to 90 seconds, so 4 slots clear a burst, and 120
   seconds (`SLOT_WAIT`) is longer than one plan, so the slots are really full. Contention in a group means: every live
   dispatcher has all 4 slots in use, none is in its grace period, and a ready goal has waited over 120 seconds. Only
@@ -247,7 +275,8 @@ and opens more dispatchers, workers, and checkers when ready jobs wait. Plain co
   all dead, with a ready goal, gets its window back at once under its own name. Two dispatchers in one group are safe:
   the broker gives each goal to one of them at a time through its lease, and each window is titled by its own number
   (`board.py` is read-only and keeps no shared state).
-- `max_workers` for each role (dispatchers included, over all groups) and the day budget are the ceiling. It opens a
+- `max_workers` for each role (epic dispatchers included, the global one not, over all groups) and the day budget are
+  the ceiling. It opens a
   window only if spent today plus
   `job_budget_usd` for each running job, each idle window with work, and each new window fits.
   For dispatchers it counts each running plan, not each window, and the ready goals that free slots of live
@@ -261,11 +290,23 @@ and opens more dispatchers, workers, and checkers when ready jobs wait. Plain co
 - It closes only a window it opened as an extra. The names are kept in `extras.json`, beside `windows.json`, so a
   restart of the scaler keeps them. A window with no mark is never closed. `up` asking for an extra's name, `down`,
   and any close remove the mark. A dead window the scaler replaces under its name stays what it was.
-- An extra closes after 10 minutes (`IDLE_AFTER`) in which the scaler saw it without a job. A job resets the time, and
-  so does recent work in the ledger, for a job too short for two rounds to see. After a restart the time starts again.
-  An extra with no live worker closes after the same time, as it takes up a place under `max_workers`. An extra
-  dispatcher that keeps getting goals is not idle, so it stays until it has had none for the idle time. It never closes
-  while a plan runs in it, as `retire` refuses.
+- An extra of an epic with no open job (nothing held, queued, running, checking or in review) closes at once after its
+  grace period, because it uses up the realm-wide limit. In an open epic an extra closes after 10 minutes
+  (`IDLE_AFTER`) in which the scaler saw it without a job. An idle extra also closes early when another epic waits for
+  a window of that role and `max_workers` is met, so more epics than `max_workers` finish one after another. A job
+  resets the time, and so does recent work in the ledger, for a job too short for two rounds to see. After a restart
+  the time starts again.
+- Everything the scaler opens is an extra, including an epic's control window `EPIC.top` (`fleet top REALM --epic
+  EPIC`). It closes when no role window of its epic is left.
+- `fleet down --epic NAME` is remembered in `closed.json`. The scaler does not reopen that epic until `fleet up REALM
+  --epic NAME`. `fleet top`, `fleet status` and the epic's waiting jobs say it is closed and how to open it. A plain
+  `down` then `up` loses nothing: epics with ready jobs open again by themselves.
+- Ready work of a closed epic counts for nothing: it reserves no window and starves no role, so it never makes the
+  windows of an open epic close early, and the scaler opens and closes nothing for it.
+- An extra with no live worker closes after the same 10 idle minutes (`IDLE_AFTER`), as it takes up a place under
+  `max_workers`. An extra dispatcher that keeps getting goals is not idle, so it stays until it has had none for the
+  idle time. It never closes while a plan runs in it, as `retire` refuses. The early close for a starved role only
+  applies when opening is not waiting after a failure, so the freed place can be used at once.
 - It never closes below what the user started: the windows with no mark, for each group and role, and a dead one of
   them does not count as live. It does not close in a group and role that has ready jobs, in a window's grace period,
   or in a round that opened a window for that group and role. It closes at most one for each group and role in a round,
@@ -427,13 +468,16 @@ use, and it can reach no host but Claude's own.
 `research` in the realm config is `off` (the default), `ask`, or `free`. The dispatcher has read the repo, so a question
 it writes could carry something out. With `ask`, and after a goal's first round also with `free`, each such question is
 `held` until a person reads it with `fleet show` and runs `fleet accept`. Questions a person submits with `--research`
-go straight in.
+go straight in. A job has a `tainted` flag, set when it is made. An epic goal made by a top goal in a later round, or
+descended from an accepted outside item, has read the same kind of text through its prompt, so it is tainted at round
+0, and its web questions are held too.
 
 ## Items from outside
 
 `inputs` in the realm config names the services to read. Each new item becomes a `held` job and no model sees it until a
 person runs `fleet accept REALM ID "what to do"`, or `fleet cancel`. Its text stays inside an untrusted block. At most 20
-items wait at once; the rest come in later.
+items wait at once; the rest come in later. An accepted item becomes a top goal (`plan`) with the person's words first,
+outside the untrusted block, and a title made from those words, never from the item. It is tainted.
 
 Two realms may not share a folder, a GitHub project, an Atlassian site, a Slack channel, or a Google login, and no
 folder may sit inside another realm's. The fleet refuses to start if they do.
@@ -587,3 +631,10 @@ ledger. The fleet does not use, copy, or need any of its code.
 
 Stay small: one Mac, one person, and realms that never mix. For many machines, shared memory, a web console, or routing
 between model providers, use a project built for that instead of adding it here.
+
+## Upgrading
+
+Ledger version 8 adds the `tainted` column. Opening an older ledger once moves its open `work`, `check` and
+`research` jobs with no epic to the epic `carried` (held outside items stay), so that they finish and their goals
+return normally. Open goals that already have an epic and no parent keep working and alert as before. Upgrade with
+`fleet down REALM`, then `fleet up REALM`.

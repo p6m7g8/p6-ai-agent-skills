@@ -13,17 +13,18 @@ GRACE = 60  # seconds a new window may take to say hello; until then it counts a
 FIRST_WAIT, LAST_WAIT = 60, 900  # seconds to wait after a failed open, doubling up to the last
 IDLE_AFTER = 10 * 60  # seconds a window the scaler opened must be seen without a job before it may close
 SLOT_WAIT = 120  # seconds a ready goal may wait with every planning slot full before one more dispatcher opens
+MAX_GLOBAL = 2  # global dispatcher windows at most; they are not counted in max_workers
 ROLES = ("dispatcher", "worker", "checker")
 
 
-def decide(realm, names, live, busy, fresh, ready, running, spent, late=()):
+def decide(realm, names, live, busy, fresh, ready, running, spent, late=(), closed=()):
     """The windows to open, as (name, command, why). `fresh` are windows opened lately that have not said hello;
     `ready` is {(epic, role): [ids of ready jobs, oldest first]}; `busy` is {worker: running jobs}. `late` are the
-    (epic, role) keys with a ready goal that has waited for a planning slot longer than SLOT_WAIT."""
+    (epic, role) keys with a ready goal that has waited for a planning slot longer than SLOT_WAIT. `closed` are the
+    epics a person closed: nothing opens for them. An epic's control window opens before its first role window."""
     names, made = set(names), set()
     load = busy if isinstance(busy, dict) else dict.fromkeys(busy, 1)  # running jobs of each worker
     idle = live - set(load)
-    groups = {launcher.group_of(n) for n in names if launcher.role_of(n) in ROLES}
 
     def mine(pool, group, role):
         return {n for n in pool if launcher.group_of(n) == group and launcher.role_of(n) == role}
@@ -39,7 +40,10 @@ def decide(realm, names, live, busy, fresh, ready, running, spent, late=()):
         # a dead group is replaced at once; a group with every slot full only when goals have waited long
         return int(not mine(live, *key) or (key in late and not free(key)))
 
-    need = {k: missing(k, v) for k, v in ready.items() if k[0] in groups and k[1] in ROLES}
+    def wanted(key):  # a worker or checker has an epic; the global group has only its dispatcher
+        return key[0] not in closed and (key[1] == "dispatcher" if not key[0] else key[1] in ROLES)
+
+    need = {k: missing(k, v) for k, v in ready.items() if wanted(k)}
     need = {k: n for k, n in need.items() if n > 0}
     busy_now = running + len(fresh) + sum(min(len(v), free(k)) if k[1] == "dispatcher" else len(mine(idle, *k))
                                           for k, v in ready.items() if k[1] in ROLES)
@@ -52,13 +56,18 @@ def decide(realm, names, live, busy, fresh, ready, running, spent, late=()):
                         if n[len(head):].isdigit()))
         if stale:  # a dead window is replaced under its own name, so the names never outgrow the limit
             number = stale[0]
-        elif launcher.count_role(names, role) < realm.max_workers:
+        elif (len(mine(names, "", role)) < MAX_GLOBAL if not group
+              else launcher.count_role(names, role) < realm.max_workers):
             number = next(n for n in range(1, 99) if launcher.window_for(realm, group, role, n)[0] not in names)
         else:
             del need[key]
             continue
         if spent + realm.job_budget_usd * (busy_now + len(made) + 1) > realm.day_budget_usd:
             break
+        if group and launcher.control_for(realm, group)[0] not in names:
+            control, how = launcher.control_for(realm, group)
+            names.add(control)
+            opens.append((control, how, f"epic {group} has ready jobs"))
         name, command = launcher.window_for(realm, group, role, number)
         made.add(name)
         names.add(name)
@@ -73,12 +82,14 @@ def _in(pool, group, role):
     return {n for n in pool if launcher.group_of(n) == group and launcher.role_of(n) == role}
 
 
-def shut(names, extras, live, busy, fresh, ready, opened, since, now):
+def shut(names, extras, live, busy, fresh, ready, opened, since, now, quiet=(), starved=()):
     """The extra windows to close, as (name, why): at most one for each group and role, the highest number first.
 
     `since` is when each window last had a job, or was first seen without one. `opened` is the set of (group, role)
     that got a window this round. A window the scaler did not open is never closed, and neither is one that would
-    leave fewer live windows than the user's own in its group and role.
+    leave fewer live windows than the user's own in its group and role. A window of an epic in `quiet` (no open job)
+    closes as soon as it has said hello, and so does one of a role in `starved` (another epic waits for a window of it
+    and the limit is met), without the idle wait.
     """
     names, live = set(names), set(live) & set(names)
     mine = {n for n in set(extras) & names if launcher.role_of(n) in ROLES}
@@ -93,13 +104,32 @@ def shut(names, extras, live, busy, fresh, ready, opened, since, now):
             return int(name[len(name.rstrip("0123456789")):] or 0)
 
         for name in sorted(_in(mine, group, role), key=number, reverse=True):
-            if name in busy or name in fresh or name not in since or now - since[name] < IDLE_AFTER:
+            soon = group in quiet or role in starved
+            if name in busy or name in fresh or name not in since or (now - since[name] < IDLE_AFTER and not soon):
                 continue
             if name in live and alive - 1 < floor:
                 continue
-            closes.append((name, f"{'idle' if name in live else 'no live worker'} for {IDLE_AFTER // 60} minutes"))
+            closes.append((name, f"{'idle' if name in live else 'no live worker'} for {IDLE_AFTER // 60} minutes"
+                           if not soon else f"{group or 'global'} has no work for a {role} now"))
             break
     return closes
+
+
+def shut_controls(names, extras, opened):
+    """The control windows the scaler opened whose epic has no role window left."""
+    groups = {launcher.group_of(n) for n in names if launcher.role_of(n) in ROLES} | {g for g, _ in opened}
+    return [(n, "its epic has no window left") for n in sorted(extras & set(names))
+            if launcher.role_of(n) == "top" and launcher.group_of(n) and launcher.group_of(n) not in groups]
+
+
+def open_epics(realm):
+    """The epics with a job that has not ended (held, queued, running, checking or in review), read only."""
+    db = ledger.read_only(realm.db)
+    try:
+        return {r[0] for r in db.execute("SELECT DISTINCT epic FROM jobs WHERE epic != '' AND state IN"
+                                         " ('held', 'queued', 'running', 'checking', 'review')")}
+    finally:
+        db.close()
 
 
 def note_idle(idle, names, busy, worked, now):
@@ -176,7 +206,7 @@ def back_off(mem, now, say, what, name, exc, prefix=""):
     mem[prefix + "failed"] = True
 
 
-def step(realm, windows, mem, say, now=None, look=read, retire=None, worked=last_work):
+def step(realm, windows, mem, say, now=None, look=read, retire=None, worked=last_work, epics=open_epics):
     """One round. Holds windows.json from the first read to the last change, so `up` and `down` cannot interleave.
 
     `retire` asks the broker to refuse if the window's worker has a job, and otherwise to give it none. Only after
@@ -187,11 +217,13 @@ def step(realm, windows, mem, say, now=None, look=read, retire=None, worked=last
     with windows.hold():
         names, marks = windows.all(), windows.extras()
         ready, busy, live, running, spent = look(realm)
+        gone = windows.closed()
+        ready = {k: v for k, v in ready.items() if k[0] not in gone}  # closed epics: no work counts
         tracked = {n for n in names if launcher.role_of(n) in ROLES}
         fresh = track(mem["waiting"], tracked, live, now)
         opened, idle = set(), mem.setdefault("idle", {})
         late = wait_clock(mem.setdefault("ready", {}), ready, now)
-        opens = [] if now < mem["until"] else decide(realm, names, live, busy, fresh, ready, running, spent, late)
+        opens = [] if now < mem["until"] else decide(realm, names, live, busy, fresh, ready, running, spent, late, gone)
         for name, command, why in opens:
             try:  # a new name is an extra; a dead window replaced under its name keeps what it was
                 windows.open(name, command, extra=name in marks or name not in names)
@@ -200,13 +232,24 @@ def step(realm, windows, mem, say, now=None, look=read, retire=None, worked=last
             mem["waiting"][name], idle[name], mem["failed"], mem["wait"] = now, now, False, FIRST_WAIT
             opened.add((launcher.group_of(name), launcher.role_of(name)))
             say(f"scaler opened {name}: {why}")
+        try:
+            busy_epics = epics(realm)
+        except (sqlite3.Error, ledger.VersionError):
+            busy_epics = None  # unknown: nothing closes early
+        epics_of = {launcher.group_of(n) for n in tracked} - {""}
+        quiet = set() if busy_epics is None else epics_of - busy_epics
+        starved = {role for (group, role) in ready if group and role in ROLES and not _in(names, group, role)
+                   and launcher.count_role(names, role) >= realm.max_workers and now >= mem["until"]}
         args = (names, marks, live, busy, fresh, ready, opened)
-        closes = shut(*args, note_idle(idle, tracked, busy, {}, now), now)
+        closes = shut(*args, note_idle(idle, tracked, busy, {}, now), now, quiet, starved)
         if closes:  # the ledger is asked about recent work only when a window is about to close
-            closes = shut(*args, note_idle(idle, tracked, busy, worked(realm, now - IDLE_AFTER), now), now)
+            closes = shut(*args, note_idle(idle, tracked, busy, worked(realm, now - IDLE_AFTER), now), now,
+                          quiet, starved)
+        closes += shut_controls(names, marks, opened)
         for name, why in [] if now < mem.get("close_until", 0) else closes:
             try:
-                retire(name)
+                if launcher.role_of(name) != "top":
+                    retire(name)
             except (broker.Refused, OSError):  # a job, an older broker, or no answer: leave it, ask again later
                 idle.pop(name, None)
                 continue

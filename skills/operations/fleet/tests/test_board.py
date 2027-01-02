@@ -8,6 +8,7 @@ from unittest import mock
 from .helpers import RAW, RealmCase
 from .test_flow import pack
 
+from .helpers import EpicBroker
 from fleet import board, broker, config, ledger, runner
 
 PRIVATE_TEXT = "private-prompt-text"
@@ -25,7 +26,7 @@ class BoardTest(RealmCase):
     def setUp(self):
         super().setUp()
         self.realm = config.parse({**RAW, "name": "alpha", "research": "ask"})
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.goal = self.b.submit("Tidy the output", "do it", kind="plan")
 
@@ -100,7 +101,7 @@ class BoardTest(RealmCase):
         self.realm.db.rename(self.realm.db.with_name("gone.db"))
         with mock.patch.object(ledger, "read_only", side_effect=OSError("no")):
             self.assertIsNone(board.safely(board.opened, self.realm, {"id": 1}))
-            watch = board.Watch(self.realm)
+            watch = board.Watch(self.realm, "testing")
             self.assertIsNone(board.safely(watch.poll))
             watch.start()
             watch.stop()
@@ -112,7 +113,7 @@ class BoardTest(RealmCase):
         held = self.b._add("lookup", "Look it up", PRIVATE_TEXT + " answer", parent=self.goal)
         self.b.db.execute("UPDATE jobs SET result = ? WHERE id = ?", (PRIVATE_TEXT + " answer", held))
         self.b._set(held, "held", "x")
-        watch = board.Watch(self.realm)
+        watch = board.Watch(self.realm, "testing")
         text = "\n".join(watch.poll())
         self.assertIn(f"#{held} held   fleet accept alpha {held}  or  fleet cancel alpha {held}", text)
         self.assertNotIn(PRIVATE_TEXT, text)
@@ -121,12 +122,12 @@ class BoardTest(RealmCase):
 class WatchTest(RealmCase):
     def setUp(self):
         super().setUp()
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
         self.goal = self.b.submit("goal", "do it", kind="plan")
         job = self.b.claim("d1", "dispatcher")
         self.b.finish(job["id"], job["lease"], True, plan({}, {"title": "two"}), 0.1)
-        self.watch = board.Watch(self.realm)
+        self.watch = board.Watch(self.realm, "testing")
 
     def poll(self):
         return self.watch.poll(now=0)
@@ -184,7 +185,7 @@ class WatchTest(RealmCase):
 
     def test_the_watcher_stops_and_prints_whole_lines(self):
         out = io.StringIO()
-        watch = board.Watch(self.realm, every=0.01)
+        watch = board.Watch(self.realm, "testing", every=0.01)
         with redirect_stdout(out):
             watch.start()
             self.b.claim("worker1", "worker")

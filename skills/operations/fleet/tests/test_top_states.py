@@ -4,13 +4,14 @@ import time
 
 from .helpers import RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, look, top
 
 
 class ShownStateTest(RealmCase):
     def setUp(self):
         super().setUp()
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
 
     def shown(self):

@@ -7,6 +7,7 @@ from unittest import mock
 
 from .helpers import RAW, RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, cli, config
 
 
@@ -46,19 +47,21 @@ class WaitGoneTest(RealmCase):
 
 class PlanWindowsTest(RealmCase):
     def plan(self, have=(), **more):
-        args = types.SimpleNamespace(**{"epic": "", "workers": 1, "checkers": 1, **more})
+        args = types.SimpleNamespace(**{"epic": "", "workers": None, "checkers": None, **more})
         return dict(cli.plan_windows(self.realm, args, have))
 
     def test_an_epic_gets_its_own_windows(self):
         plan = self.plan(have=["top"], epic="search", workers=2)
-        self.assertEqual(list(plan), ["search.dispatcher1", "search.worker1", "search.worker2", "search.checker1"])
-        self.assertTrue(all(command.endswith(" --epic search") for command in plan.values()))
+        self.assertEqual(list(plan), ["dispatcher1", "search.top", "search.dispatcher1", "search.worker1",
+                                      "search.worker2", "search.checker1"])
+        self.assertTrue(all(command.endswith(" --epic search") for name, command in plan.items()
+                            if name.startswith("search.")))
 
     def test_the_worker_limit_covers_every_group(self):
         most = self.realm.max_workers
-        have = list(self.plan(workers=most))
-        self.assertEqual(self.plan(have=have, workers=most), {})
-        for bad in ({"epic": "search"}, {"workers": most + 1}, {"checkers": 0}):
+        have = list(self.plan(epic="docs", workers=most))
+        self.assertEqual(self.plan(have=have, epic="docs", workers=most), {})
+        for bad in ({"epic": "search"}, {"epic": "docs", "workers": most + 1}, {"epic": "docs", "checkers": 0}):
             with self.assertRaises(SystemExit):
                 self.plan(have=have, **bad)
 
@@ -67,7 +70,7 @@ class SubmitTest(RealmCase):
     def setUp(self):
         super().setUp()
         self.realm = config.parse({**RAW, "name": "alpha", "research": "free"})
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
 
     def submit(self, *flags):
@@ -79,16 +82,16 @@ class SubmitTest(RealmCase):
         return self.b.job(int(out.getvalue().strip("#\n")))
 
     def test_a_goal_goes_to_the_dispatcher_unless_told_otherwise(self):
-        for flags, kind in (((), "plan"), (("--plan",), "plan"), (("--epic", "search"), "plan"),
-                            (("--plan", "--epic", "search"), "plan"), (("--direct",), "work"),
+        for flags, kind in (((), "plan"), (("--plan",), "plan"),
+                            (("--direct", "--epic", "search"), "work"),
                             (("--research",), "research"), (("--research", "--epic", "search"), "research")):
             self.assertEqual(self.submit(*flags)["kind"], kind, flags)
 
-    def test_an_epic_takes_no_direct_work(self):
-        with self.assertRaisesRegex(SystemExit, "through its dispatcher"):
-            self.submit("--direct", "--epic", "search")
+    def test_direct_work_needs_an_epic_and_a_goal_takes_none(self):
+        with self.assertRaisesRegex(SystemExit, "--direct needs --epic"):
+            self.submit("--direct")
         with self.assertRaises(broker.Refused):
-            self.b.submit("t", "p", epic="search")
+            broker.Broker.submit(self.b, "t", "p", kind="plan", epic="search")
 
     def test_only_one_way_at_a_time(self):
         for flags in (("--direct", "--plan"), ("--direct", "--research")):

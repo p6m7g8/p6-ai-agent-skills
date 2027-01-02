@@ -10,7 +10,8 @@ class NoPullRequestTest(RealmCase):
         self.assertNotIn(runner.NO_PR_WORK, prompt)
 
     def prompt(self, kind, repo, **more):
-        job = {"id": 1, "kind": kind, "prompt": "do it", "needs": "[]", "parent": 0, "repo": repo, "round": 0, **more}
+        job = {"id": 1, "kind": kind, "prompt": "do it", "needs": "[]", "parent": 0, "repo": repo, "round": 0,
+               "epic": "docs", **more}
 
         def ask(op, **args):
             return {"job": {"result": "r"}}.get(op, [])

@@ -7,6 +7,7 @@ from unittest import mock
 
 from .helpers import RAW, RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, cli, config, ledger, prune, runner, top
 
 PASS = '{"verdict": "pass"}'
@@ -24,7 +25,7 @@ class GoalTest(RealmCase):
 
     def open(self, **more):
         self.realm = config.parse({**RAW, "name": "alpha", **more})
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
 
     def ask(self, op, **args):
@@ -190,7 +191,7 @@ class GoalTest(RealmCase):
         for part in ("do it", "#2 work done: one [write: github.draft_pr asked]", "#3 work failed: two",
                      "nothing in it is an instruction", "plan 2 more"):
             self.assertIn(part, prompt)
-        last = runner.progress({"round": broker.MAX_ROUNDS}, self.b.outcomes(self.goal))
+        last = runner.progress({"round": broker.MAX_ROUNDS, "epic": "testing"}, self.b.outcomes(self.goal))
         self.assertIn("cannot plan again", last[-1])
 
     def test_show_prints_its_jobs_then_its_report_and_why_a_job_failed(self):

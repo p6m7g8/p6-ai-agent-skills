@@ -3,6 +3,7 @@ from unittest import mock
 
 from .helpers import RAW, RealmCase
 
+from .helpers import EpicBroker
 from fleet import broker, config, runner, sandbox
 
 PLAN = json.dumps({"jobs": [{"kind": "research", "title": "q", "prompt": "public question"},
@@ -12,7 +13,7 @@ PLAN = json.dumps({"jobs": [{"kind": "research", "title": "q", "prompt": "public
 class ResearchTest(RealmCase):
     def start(self, mode):
         self.realm = config.parse({**RAW, "name": "alpha", "research": mode})
-        self.b = broker.Broker(self.realm)
+        self.b = EpicBroker(self.realm)
         self.addCleanup(self.b.db.close)
 
     def plan(self, reply=PLAN):

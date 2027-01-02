@@ -105,14 +105,24 @@ def only_one(loop):
     return run
 
 
+def counts(args):
+    """(workers, checkers) to open. They belong to an epic, so asking for them without one is refused."""
+    if not args.epic and (args.workers is not None or args.checkers is not None):
+        raise SystemExit("fleet: workers and checkers belong to an epic; add --epic NAME, or leave them to the scaler")
+    return (1 if args.workers is None else args.workers), (1 if args.checkers is None else args.checkers)
+
+
 def plan_windows(realm, args, have):
     """The windows to open, as (name, command). Refuses a plan that would pass the limit for the whole realm."""
     broker.check_epic(args.epic)
-    if min(args.workers, args.checkers) < 1:
-        raise SystemExit("fleet: a group needs at least one worker and one checker")
-    plan = {"top": f"{BIN} top {realm.name}"}
-    for role, count in (("dispatcher", 1), ("worker", args.workers), ("checker", args.checkers)):
-        plan.update(launcher.window_for(realm, args.epic, role, n) for n in range(1, count + 1))
+    workers, checkers = counts(args)
+    if min(workers, checkers) < 1:
+        raise SystemExit("fleet: an epic needs at least one worker and one checker")
+    plan = dict([launcher.control_for(realm, ""), launcher.window_for(realm, "", "dispatcher", 1)])
+    if args.epic:
+        plan.update([launcher.control_for(realm, args.epic)])
+    for role, count in (("dispatcher", 1), ("worker", workers), ("checker", checkers)):
+        plan.update(launcher.window_for(realm, args.epic, role, n) for n in range(1, count + 1) if args.epic)
     for role in ("worker", "checker"):
         total = launcher.count_role({*have, *plan}, role)
         if total > realm.max_workers:
@@ -122,9 +132,12 @@ def plan_windows(realm, args, have):
 
 def asked_for(realm, args) -> set:
     """Every window name `up` asks for, open already or not."""
-    names = {"top"}
-    for role, count in (("dispatcher", 1), ("worker", args.workers), ("checker", args.checkers)):
-        names.update(launcher.window_for(realm, args.epic, role, n)[0] for n in range(1, count + 1))
+    workers, checkers = counts(args)
+    names = {"top", launcher.window_for(realm, "", "dispatcher", 1)[0]}
+    if args.epic:
+        names.add(launcher.control_for(realm, args.epic)[0])
+    for role, count in (("dispatcher", 1), ("worker", workers), ("checker", checkers)):
+        names.update(launcher.window_for(realm, args.epic, role, n)[0] for n in range(1, count + 1) if args.epic)
     return names
 
 
@@ -148,6 +161,8 @@ def open_all(realm, args, windows):
         background(realm, "reader")
     background(realm, "scaler")
     windows.adopt(asked_for(realm, args))  # a window the scaler opened, asked for here, is now the user's
+    if args.epic:
+        windows.set_closed(args.epic, False)  # a person opens it again
     for name, command in plan:
         windows.open(name, command)
     print(f"{realm.name}: {len(windows.all())} windows open")
@@ -156,11 +171,15 @@ def open_all(realm, args, windows):
 def down(realm, args):
     windows = launcher.Windows(realm)
     with windows.hold():  # the scaler cannot open a window while these close
+        if args.epic:
+            broker.check_epic(args.epic)
+            windows.set_closed(args.epic)  # the scaler leaves it shut until up --epic
         for name in list(windows.all()):
             if not args.epic or name.startswith(f"{args.epic}."):
                 windows.close(name)
     if args.epic:
-        print(f"{realm.name}: closed the windows of {args.epic}. Its queued jobs are kept.")
+        print(f"{realm.name}: closed the windows of {args.epic}. Its queued jobs are kept; "
+              f"open it again with fleet up {realm.name} --epic {args.epic}.")
         return
     if running(realm):
         broker.call(realm.socket, "quit")
@@ -170,8 +189,11 @@ def down(realm, args):
 
 def submit(realm, args):
     prompt = sys.stdin.read() if args.prompt == "-" else args.prompt
+    if args.direct and not args.epic:
+        raise SystemExit("fleet: --direct needs --epic NAME; a goal without it goes to the global dispatcher")
+    epic = args.epic or ("research" if args.research else "")
     job = broker.call(realm.socket, "submit", title=args.title, prompt=prompt, repo=args.repo,
-                      kind="work" if args.direct else "research" if args.research else "plan", epic=args.epic)
+                      kind="work" if args.direct else "research" if args.research else "plan", epic=epic)
     print(f"#{job}")
 
 
@@ -290,19 +312,19 @@ def main(argv=None):
     sign_in.add_argument("what", nargs="?", default="claude", choices=secret.HELP)
     sign_in.add_argument("--owner", default="", help="with github: a token for the repos of this owner only")
     open_up = add("up", up, "open the fleet's windows")
-    open_up.add_argument("--workers", type=int, default=1)
-    open_up.add_argument("--checkers", type=int, default=1)
-    open_up.add_argument("--epic", default="", help="open a separate group that takes only this epic's jobs")
+    open_up.add_argument("--workers", type=int, default=None, help="with --epic: workers to open (default 1)")
+    open_up.add_argument("--checkers", type=int, default=None, help="with --epic: checkers to open (default 1)")
+    open_up.add_argument("--epic", default="", help="open or enlarge this epic by hand")
     add("down", down, "close the fleet's windows and stop its broker").add_argument(
         "--epic", default="", help="close only this epic's windows")
-    one = add("submit", submit, "give the dispatcher a goal")
+    one = add("submit", submit, "give the global dispatcher a goal")
     one.add_argument("title")
     one.add_argument("prompt", help="the goal, or - to read it from standard input")
     one.add_argument("--repo", default="", help="a repo named in the realm config")
-    one.add_argument("--epic", default="", help="the epic this goal belongs to")
+    one.add_argument("--epic", default="", help="with --direct or --research only: the epic that runs it")
     way = one.add_mutually_exclusive_group()
     way.add_argument("--plan", action="store_true", help="the default, kept so that older calls still work")
-    way.add_argument("--direct", action="store_true", help="skip the dispatcher: one worker, never in an epic")
+    way.add_argument("--direct", action="store_true", help="skip the dispatchers: one worker of the --epic you name")
     way.add_argument("--research", action="store_true", help="a web question; it gets no repo and no files")
     add("show", show, "print one job's result").add_argument("id", type=int)
     copy = add("get", get, "copy a finished job's files to a new folder")
@@ -325,7 +347,8 @@ def main(argv=None):
     add("prune", clear, "delete the folders of jobs that ended long ago").add_argument("--days", type=int, default=30)
     add("status", status, "print the fleet once")
     add("wait", wait, "wait for an alert, need, decision, or answer, print it, and exit")
-    add("top", lambda r, a: top.run(r, launcher.Windows(r)), "watch the fleet")
+    watch = add("top", lambda r, a: top.run(r, launcher.Windows(r), a.epic), "watch the fleet")
+    watch.add_argument("--epic", default="", help="show only this epic")
     add("broker", lambda r, a: broker.serve(r), "run the broker (started by up)")
     add("github-writer", only_one(github_writer.loop), "open approved pull requests (started by up)")
     add("inbox", only_one(inbox.loop), "bring in outside items (started by up)")
