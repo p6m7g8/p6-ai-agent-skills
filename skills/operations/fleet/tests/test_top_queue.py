@@ -34,8 +34,9 @@ class QueueTest(RealmCase):
         self.assertEqual([(q["n"], q["id"]) for q in snap["requests"]], [(1, goal), (2, direct)])
         self.assertIn("1. #1", text)
         self.assertIn("direct job", text)
-        self.assertNotIn("from outside", text.split("REQUESTS")[1].split(" S   ID")[0])
-        self.assertIn("from outside", text)  # held stays in the jobs section
+        line = next(t for t in text.split("\n") if f"#{held} " in t and "ago" in t)
+        self.assertNotRegex(line, r"\d\.")  # held is not a request, so its goal line has no queue number
+        self.assertIn("from outside", text)  # but it stays on the screen
         self.assertNotIn("finished goal", text)
         self.assertEqual(text.count("first goal"), 1)  # a goal that does not run is not repeated under JOBS
         self.set(goal, state="queued")
@@ -45,9 +46,13 @@ class QueueTest(RealmCase):
         self.b.hello("dispatcher1", "dispatcher", 1)
         goal = self.b.submit("plan me", "p", kind="plan")
         self.b.claim("dispatcher1", "dispatcher")
-        self.assertIn("planning now: plan me", self.draw()[1])
+        text = self.draw()[1]
+        self.assertIn("planning now", text)  # the goal's line; its own row has the title, once
+        self.assertEqual(text.count("plan me"), 1)
         self.set(goal, state="review", finished=time.time() - 99999)
-        self.assertIn("needs you: review: plan me", self.draw()[1])
+        text = self.draw()[1]
+        self.assertIn("needs you: review", text)
+        self.assertEqual(text.count("plan me"), 1)
         now = time.time()
         self.set(goal, state="failed", finished=now)
         self.assertNotIn("REQUESTS", self.draw(now + 5)[1])  # a failed goal is in the jobs section only

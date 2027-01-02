@@ -14,6 +14,8 @@ STYLE = {"running": "good", "checking": "info", "queued": "", "underway": "info"
          "held": "bad", "stalled": "bad", "failed": "bad", "done": "dim", "cancelled": "dim", "idle": "dim",
          "lost": "bad", "dead": "bad", "stopped": "dim", "unknown": "dim", "never": "dim", "up": "good",
          "starting": "info", "child": "dim"}
+# tree branches: (vertical, tee, last, fill)
+GUIDE = {False: ("|", "+", "`", "-"), True: ("│", "├", "└", "─")}
 # 256 colors are fixed palette numbers (16 to 255), which themes rarely change: (text, background)
 PALETTE = {"bad": (203, -1), "good": (114, -1), "warn": (214, -1), "info": (117, -1), "title": (231, 24),
            "rule": (246, -1), "head": (117, -1), "dim": (248, -1), "name": (255, -1), "epic": (110, -1)}
@@ -21,7 +23,7 @@ PALETTE = {"bad": (203, -1), "good": (114, -1), "warn": (214, -1), "info": (117,
 
 def can_unicode() -> bool:
     try:
-        ("".join(FANCY.values()) + SPIN + "█░─▕▏").encode(locale.getpreferredencoding(False))
+        ("".join(FANCY.values()) + SPIN + "█░─▕▏│├└").encode(locale.getpreferredencoding(False))
     except (UnicodeEncodeError, LookupError):
         return False
     return True
@@ -75,6 +77,20 @@ def wrap(text, size, indent="") -> list:
                 line, used, fresh = indent, width(indent), True
             line, used, fresh = line + char, used + cells(char), False
     return out + [line.rstrip()]
+
+
+def branch(stack, unit, fancy, tee=True) -> str:
+    """The branch drawn before a tree line. `stack` says, for each depth from the outermost and ending with this
+    line, whether that line was the last child of its parent. A parent that is not last gets a vertical line below
+    it, one that is last gets blanks. `unit` is the cells for each depth (3 to 0: the indent that gives way on a
+    narrow window). With `tee` False the text is for what hangs under this line, so it has no branch of its own."""
+    if unit < 2:
+        return " " * unit * len(stack)
+    down, mid, end, fill = GUIDE[fancy]
+    out = "".join(" " * unit if last else down + " " * (unit - 1) for last in (stack[:-1] if tee else stack))
+    if tee:
+        out += (end if stack[-1] else mid) + fill * (unit - 2) + " "
+    return out
 
 
 def pack(prefix, items, size, gap="  ") -> list:

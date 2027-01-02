@@ -82,7 +82,7 @@ class TopTest(RealmCase):
         snap = top.snapshot(self.realm)
         self.assertEqual({j["id"]: j["why"] for j in snap["jobs"]}, {1: "no worker running", 2: "needs #1"})
         text = "\n".join(t for _, t in top.render(self.realm, snap, 120)[0])
-        self.assertIn("no worker running: first", text)
+        self.assertIn("[no worker running] first", text)
         b.hello("worker1", "worker", 1, epic="other")
         self.assertEqual(top.snapshot(self.realm, is_alive=lambda pid: True)["jobs"][1]["why"], "no worker running")
 
