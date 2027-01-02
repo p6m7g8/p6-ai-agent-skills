@@ -135,16 +135,17 @@ def meter(spent, budget, size, fancy):
 def spans(style, text):
     """Split a line into (style, text) pieces where parts of it have their own color.
 
-    `job:state:state column:name column:why length:epic length:why style[:now column]` is a row of the table: symbol
-    and state in the state's color, the numbers quiet, the name bright, its epic and [why] set apart. From the now
-    column on, the line is the NOW text."""
+    `job:state:state column:JOB column:why length:epic length:why style[:now start:now end]` is a row of the table:
+    symbol and state in the state's color, the numbers quiet, its epic and [why] set apart in the JOB text, which
+    starts at the JOB column. The NOW text, left of JOB, is between the now start and the now end."""
     kind, *part = style.split(":")
     if kind == "job":
         state, col, name, why, epic = part[0], *map(int, part[1:5])
-        now = int(part[6]) if len(part) > 6 else None
-        cuts = [(0, 3, STYLE[state]), (3, col, "dim"), (col, col + 11, STYLE[state]), (col + 11, name, "dim"),
+        now = tuple(map(int, part[6:8])) or (name, name)
+        cuts = [(0, 3, STYLE[state]), (3, col, "dim"), (col, col + 11, STYLE[state]), (col + 11, now[0], "dim"),
+                (now[0], now[1], "info"), (now[1], name, "dim"),
                 (name, name + why, part[5]), (name + why, name + why + epic, "epic"),
-                (name + why + epic, now, "name")] + ([(now, None, "info")] if now else [])
+                (name + why + epic, None, "name")]
     elif style == "counts":
         out = []
         for piece in re.split(r"(\s{2,})", text):
