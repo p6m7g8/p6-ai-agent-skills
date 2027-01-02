@@ -243,7 +243,8 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
     lines = []
 
     def add(style, text, indent="    ", rest=None, limit=size):
-        lines.extend((style if n == 0 else rest or style, part) for n, part in enumerate(look.wrap(text, limit, indent)))
+        wrapped = look.wrap(text, limit, indent)
+        lines.extend((style if n == 0 else rest or style, part) for n, part in enumerate(wrapped))
 
     rows = order_rows(snap["rows"], by)
     on_window = {r["job"]["id"] for r in rows if r["job"]}

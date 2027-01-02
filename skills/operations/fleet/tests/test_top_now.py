@@ -182,7 +182,8 @@ class ScreenTest(RealmCase):
         self.assertRegex(lines[row + 1], r"^ +  \|_ scan the repo +Read a\.py$")
         self.assertIn("NOW", "\n".join(lines))
         for fancy in (False, True):  # the same ASCII marker in both modes
-            self.assertIn("|_ scan the repo", "\n".join(t for _, t in top.render(self.realm, snap, 120, fancy=fancy)[0]))
+            shown = top.render(self.realm, snap, 120, fancy=fancy)[0]
+            self.assertIn("|_ scan the repo", "\n".join(t for _, t in shown))
 
     def test_a_narrow_window_drops_now_before_job(self):
         self.put({"now": "Bash pytest -q"})
@@ -206,7 +207,8 @@ class ScreenTest(RealmCase):
         self.assertNotIn("still here", "\n".join(self.draw()[1]))
 
     def test_hostile_text_never_reaches_the_screen_as_control_characters(self):
-        self.put({"now": "\x1b]0;owned\x07 \u202e evil\r\n\x9b2J", "tasks": [{"text": "\x1b[31mred\x1b[0m", "now": "\t"}]})
+        evil = "\x1b]0;owned\x07 \u202e evil\r\n\x9b2J"
+        self.put({"now": evil, "tasks": [{"text": "\x1b[31mred\x1b[0m", "now": "\t"}]})
         _, lines = self.draw(120)
         for text in lines:
             self.assertTrue(all(c.isprintable() for c in text), repr(text))
