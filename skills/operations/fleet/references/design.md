@@ -405,6 +405,10 @@ dispatcher is told not to plan pull requests and to report that the config needs
 write `../requests/writes.json`, to commit as usual, and to say in its report why no pull request was requested.
 `research` and `check` jobs, and jobs whose repo has an entry, get nothing new.
 
+A `github` value `owner/*` maps a group folder to one owner: `config.parse` gives each git checkout directly inside it
+the repo `GROUP/NAME` and the destination `owner/NAME` ([repo groups](repo-groups.md)). Every other reader sees only
+the expanded entries.
+
 The yes can come three ways, and the ledger records which (`decider`): Slack buttons (`slack`), the user's own terminal
 with `fleet decide` (`terminal`), or the user's reply in main (`main`). In main, `fleet request REALM ID` prints the
 request read-only: the whole payload, its full sha, and a line saying it is text from a worker. Main shows it to the
