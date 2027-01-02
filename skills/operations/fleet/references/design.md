@@ -141,6 +141,27 @@ first (`broker.history`). It gets only the `needs` it lists, its own attempts an
 open goal's jobs and of every job an open job continues. The returning dispatcher is told which failed jobs can be
 continued.
 
+A planned `work` job may carry `"brings": "#ID"` (ledger column `brings`): the files of a `done`, checked `work` job of
+any goal of the realm, also an earlier round of this goal. `_plan` accepts it only if that job was planned by a goal,
+has the same non-empty repo as this goal, and its archive still exists. Research and lookup jobs cannot bring, and any
+other value is refused with a reason. A step's effective `brings` is its own, or else the one it takes over through
+`continues`, down the whole chain, and one rule set covers both. The step may not also list that job in `needs`, and
+`needs` may not name a job twice (`runner.fill` would fail on the folder). Two steps of a plan may not have the same
+effective `brings`. No other job may bring it that is open, or done with a pull request asked for, waiting, or
+written; failed and cancelled ones do not count. It may go with other `needs`, and with `continues`: a job that
+continues a failed one and names no `brings` keeps the one the failed job had, so a retry loses no brought work
+(`prune` keeps it too). The new job still
+starts from the published default branch. Its runner restores the brought archive into `.needs/ID` with its `.git`
+(only its own `.needs` is left out) at each start and retry, and fails the job with a reason if the archive is gone.
+Only the worker runs git on it, inside its own sandbox; the prompt tells it to find the starting commit in the reflog of
+the branch, carry over only that job's own changes, and finish without a write if all of it is already there.
+A `plan` job's prompt lists what it can bring (`bringable`, read only): done, checked work of other goals with the same
+repo, no pull request under way or opened (no `writes` row except `denied` or `expired`), and not brought by an open or
+done job, newest first, at most 40. Each line has the job id, its goal's id, and the goal's title, cleaned to one
+line and cut short. It never shows the job's own title, prompt or result: a model wrote those, and this prompt can
+come in a goal's first round, when web questions may have gone out unheld. The prompt also says whether the repo has a
+GitHub destination.
+
 How a job continues after a failure (each kind of failure, for every kind of job):
 
 | Job | Budget stop, time limit, or dead runner | Reply refused by the broker |
@@ -292,6 +313,8 @@ the recorded process group (SIGTERM, then SIGKILL) only if that pid's command li
 then packs the box with `handover.save`, inside its own sandbox. A failed pack passes that attempt over. The prompt
 then says the run was cut off, so the worker checks `git status` and `git fsck` first. A result that cannot reach a
 restarting broker is sent again for about the lease timeout, and a second send that is refused counts as dropped.
+A job that `brings` another's work gets that archive in `.needs/ID` with its `.git`, restored the same way and never
+touched by git outside a sandbox; `needs` still get no `.git`.
 The prompt then says the folder holds earlier work, which may be unfinished, so a small fix stays small. Each retry
 keeps the reasons of earlier attempts in the ledger's `reasons` column (each up to 4000 characters, no repeats, at most
 6; over that, the oldest runner reason goes first, and the oldest checker reason only when no runner one is left).

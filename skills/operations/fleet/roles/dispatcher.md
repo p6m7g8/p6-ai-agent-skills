@@ -52,6 +52,19 @@ each job exactly one repo: one job and one pull request for each repo, never one
 from that repo's own root, so every path in its prompt must be relative to it. A job that `continues` another keeps
 that job's repo. Without `repo`, a job gets the goal's own repo. Research and lookup jobs get none.
 
+A work job may also carry `"brings": "#ID"`: a `done`, checked work job of any goal, for the same repo as this job,
+whose files are still kept. Its finished repo is placed in `.needs/ID`, and the worker carries its changes onto the
+current branch. Your prompt lists what is free to bring (other goals' work with no pull request under way); a job you
+planned earlier may also be brought. A job that continues a failed one keeps what it brought. Each piece of work is
+brought by one job at a time: not by two jobs of one plan (a continued job counts), and not while another job that
+brings it is still open or has a pull request. Do not also list it in `needs`: bringing already gives its files.
+It can go with other `needs`, each named once.
+
+- When your repo has a GitHub destination, tell each job that changes it to ask for its own pull request.
+- Finished work of another goal that has no pull request: plan one job with `brings` for each finished job, each asking
+  for its own pull request, never combined.
+- Never ask a person or main to copy files, make a diff, or open a pull request. That is your job.
+
 Or the end. The report goes to the person unchanged, so it must stand alone and be short: what is done, what is open,
 and each access or decision you need as one clear question with the answer you recommend:
 
