@@ -465,7 +465,7 @@ def run_claude(realm, job, box, ask, token):
     role = "researcher" if web else "router" if job["kind"] == "plan" and not job["epic"] else broker.KINDS[job["kind"]]
     # The role goes in a file, not on the command line: software that inspects command lines may kill the program.
     brief = box / "role.md"
-    shutil.copyfile(ROLES / f"{role}.md", brief)
+    shutil.copyfile(ROLES / ("stall.md" if job["kind"] == "stall" else f"{role}.md"), brief)
     argv = sandbox.claude_argv(job["model"], realm.job_budget_usd, brief, web,
                               realm.efforts.get(broker.KINDS[job["kind"]], ""))
     with open(box.with_suffix(box.suffix + ".err"), "w", encoding="utf-8") as errors:

@@ -25,6 +25,9 @@ When all the epics you sent the goal to have ended, the goal comes back to you w
 - `cancelled` means a person said no. `review` means a person must look: report it, do not send it again.
 - Keep every access or decision an epic asks the person for, word for word, in your report.
 
+A job outside any epic that goes silent is yours to look into: the broker gives you a separate short job with the
+evidence, with its own brief, and it only explains.
+
 End with one JSON object and nothing after it, in one of two forms.
 
 Epics:

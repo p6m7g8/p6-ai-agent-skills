@@ -126,6 +126,23 @@ A run that never reports its cost counts as its full job budget, so lost runs ca
 
 A runner that is silent for 120 seconds loses its job. Its late answer is refused.
 
+A stall is looked into by the dispatcher of the job's group, never by main. The group is the job's epic (a lookup has
+none, so its goal's epic); with no epic it is the global dispatcher. When `reap` takes back jobs it retries each as
+before, at once, and also queues one job of kind `stall` (role `dispatcher`) for each group that had a stall in that
+call, covering all of that group's jobs.
+
+- The evidence is gathered by plain code at the moment of the stall, because the retry changes the row: the job's
+  id, kind, title, attempt, worker, last heartbeat and silence, its kept reasons, its last 6 events, how many jobs
+  stalled in the same sweep (many points to a sleeping Mac or a stopped broker), whether a process with the worker's
+  pid exists, and the end of that attempt's `.err` file (opened with `O_NOFOLLOW | O_NONBLOCK`, a regular file only; a
+  failure gives "none" and never raises into `reap`). Everything goes through `clean`, and the prompt says it is data.
+- The look runs `roles/stall.md` (`run_claude` picks it by kind) and answers `{"cause": "..."}`. It is kept cleaned
+  and cut to 600 characters as the look's `result`; the `stalls` table (look, job, attempt) ties it to each stalled
+  job, and `fleet show` prints it for that job. A reply the broker cannot read ends the look quietly as `failed`.
+- A look has no parent, so it is no part of a goal. It takes a dispatcher slot, obeys the day budget, and counts as a
+  ready dispatcher job for the scaler, but not for the budget alert. It gets one attempt: a look that stalls, fails, or
+  hits its budget ends and never causes another. It cannot be submitted or retried. Main gets no alert for a look.
+
 ## Goals
 
 A goal belongs to a dispatcher from start to end. It stays one job in the ledger, and each round is a fresh Claude:
@@ -179,6 +196,7 @@ How a job continues after a failure (each kind of failure, for every kind of job
 | `check` | Starts again, with the notes of the newest earlier attempt that has some | Also shows that reply and why |
 | `plan` | Same, counting only attempts of this round (above `base`) | Same |
 | `research`, `lookup` | Starts again: it has no files and writes no notes | Starts again |
+| `stall` | Ends as `failed`, quietly: one attempt, no alert, no new look | Same |
 
 A checker and a dispatcher add to `../requests/notes.md` as they go. The next attempt's runner packs only `requests` of
 the newest earlier attempt that has a marker, the same lazy way, reads `requests/notes.md` from that archive only

@@ -209,6 +209,9 @@ def show(realm, args):
     if job.get("brings"):
         print(f"  brings #{job['brings']}: that job's finished files are in .needs/{job['brings']}")
     print(runner.clean(text))
+    for one in broker.call(realm.socket, "findings", job_id=args.id):
+        said = f"why it stalled: {one['cause']}" if one["cause"] else f"a look into why it stalled is {one['state']}"
+        print(runner.clean(f"\nAttempt {one['attempt']} stalled (look #{one['look']}), {said}"))
     if job["state"] == "failed":
         if not text.startswith(job["feedback"]):
             print(runner.clean(f"\nWhat was wrong: {job['feedback']}"))

@@ -37,6 +37,9 @@ When all the jobs you planned have ended, the goal comes back to you with their 
   that stands alone, with the choice you recommend. Your report goes to the global dispatcher, which passes each
   access or decision on to the person word for word, so keep every one as you wrote it.
 
+Stalls in your epic are yours to look into. When a job goes silent, the broker queues it again at once and gives you a
+separate short job with the evidence. It gets its own brief, and it only explains.
+
 End with one JSON object and nothing after it, in one of two forms.
 
 More jobs. `needs` lists earlier jobs in this list by position, starting at 0, or done jobs of an earlier round as
