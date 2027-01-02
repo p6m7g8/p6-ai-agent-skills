@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import (broker, config, gate, github_writer, handover, inbox, launcher, ledger, prune, reader, runner,
+from . import (broker, config, follow, gate, github_writer, handover, inbox, launcher, ledger, prune, reader, runner,
                sandbox, scale, secret, slack_dm, top)
 
 BIN = launcher.BIN
@@ -82,7 +82,10 @@ def wait_gone(realm, seconds=20):
 
 
 def background(realm, name):
-    """Start a helper that needs no window. If one is already running, the new one ends at once; see only_one."""
+    """Start a helper that logs to a file, which its window follows.
+
+    If one is already running, the new one ends at once; see only_one.
+    """
     with open(realm.state / f"{name}.log", "a", encoding="utf-8") as log:
         subprocess.Popen([sys.executable, "-B", str(BIN), name, realm.name], stdout=log, stderr=log,
                          stdin=subprocess.DEVNULL, start_new_session=True)
@@ -97,10 +100,12 @@ def only_one(loop):
             except BlockingIOError:
                 return  # a copy that lost the lock must not touch the file
             launcher.mark_lock(hold, str(os.getpid()))
+            print(f"{time.strftime('%H:%M:%S')} {args.command} started, pid {os.getpid()}", flush=True)  # its window
             try:
                 loop(realm)
             except KeyboardInterrupt:
                 pass
+            print(f"{time.strftime('%H:%M:%S')} {args.command} stopped", flush=True)
             launcher.mark_lock(hold, "stopped")  # not reached if the loop fails: the pid stays, and top says dead
     return run
 
@@ -147,24 +152,30 @@ def up(realm, args):
         open_all(realm, args, windows)
 
 
+def started(realm) -> list:
+    """The helpers `up` starts for this realm, in the order `fleet top` lists them. Each login is checked here."""
+    on = {"broker": True, "scaler": True, "github-writer": bool(realm.github) and secret.have_github(realm),
+          "slack": bool(realm.slack_user) and secret.have(realm, "slack-bot") and secret.have(realm, "slack-app"),
+          "inbox": bool(realm.inputs), "reader": bool(realm.lookups)}
+    return [name for name in launcher.HELPERS if on[name]]
+
+
 def open_all(realm, args, windows):
     plan = plan_windows(realm, args, windows.all())
     secret.read(realm, "claude")
     start_broker(realm)
-    if realm.github and secret.have_github(realm):
-        background(realm, "github-writer")
-    if realm.slack_user and secret.have(realm, "slack-bot") and secret.have(realm, "slack-app"):
-        background(realm, "slack")
-    if realm.inputs:
-        background(realm, "inbox")
-    if realm.lookups:
-        background(realm, "reader")
-    background(realm, "scaler")
+    names = started(realm)
+    for name in names:
+        if name != "broker":
+            background(realm, name)
     windows.adopt(asked_for(realm, args))  # a window the scaler opened, asked for here, is now the user's
     if args.epic:
         windows.set_closed(args.epic, False)  # a person opens it again
     for name, command in plan:
         windows.open(name, command)
+    for name in names:  # a helper that has a window keeps it
+        if name not in windows.all():
+            windows.open(*launcher.helper_window(realm, name))
     print(f"{realm.name}: {len(windows.all())} windows open")
 
 
@@ -352,6 +363,8 @@ def main(argv=None):
     add("wait", wait, "wait for an alert, need, decision, or answer, print it, and exit")
     watch = add("top", lambda r, a: top.run(r, launcher.Windows(r), a.epic), "watch the fleet")
     watch.add_argument("--epic", default="", help="show only this epic")
+    add("follow", lambda r, a: follow.run(r, a.name), "follow one helper's log in its window (started by up)"
+        ).add_argument("name", choices=launcher.HELPERS)
     add("broker", lambda r, a: broker.serve(r), "run the broker (started by up)")
     add("github-writer", only_one(github_writer.loop), "open approved pull requests (started by up)")
     add("inbox", only_one(inbox.loop), "bring in outside items (started by up)")

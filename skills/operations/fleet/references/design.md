@@ -305,6 +305,9 @@ epics when ready jobs wait. Plain code decides; no model is involved.
 
 ### Closing
 
+- A helper window (`fleet follow REALM NAME`, named as the helper, titled `REALM (helper)`) is never an extra and not
+  a worker role, so the scaler neither counts nor closes it. `up` opens the missing ones; `fleet down` closes them
+  like any window, and `down --epic` leaves them.
 - It closes only a window it opened as an extra. The names are kept in `extras.json`, beside `windows.json`, so a
   restart of the scaler keeps them. A window with no mark is never closed. `up` asking for an extra's name, `down`,
   and any close remove the mark. A dead window the scaler replaces under its name stays what it was.

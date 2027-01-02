@@ -11,6 +11,7 @@ from pathlib import Path
 from .handover import clean
 
 BIN = Path(__file__).resolve().parents[2] / "bin/fleet"
+HELPERS = ("broker", "scaler", "github-writer", "slack", "inbox", "reader")  # see `fleet follow`
 SAFE = re.compile(r"[\w./ -]+")
 
 OPEN = """on run argv
@@ -65,6 +66,8 @@ def window_title(realm, name):
     epic, _, short = name.rpartition(".")  # an epic name holds no dot
     if short == "top":
         return f"{realm.name} (control)" + (f" {epic}" if epic else "")
+    if name in HELPERS:  # a helper's window has no number: it follows that helper's log
+        return f"{realm.name} ({name})"
     role, number = re.fullmatch(r"([a-z]+)(\d+)", short).groups()
     title = f"{realm.name} ({role}) {number} [{model_label(realm, role)}]"
     return f"{title} {epic}" if epic else title
@@ -120,6 +123,11 @@ def control_for(realm, epic):
     if not epic:
         return "top", f"{BIN} top {realm.name}"
     return f"{epic}.top", f"{BIN} top {realm.name} --epic {epic}"
+
+
+def helper_window(realm, name):
+    """The (name, command) of the window that follows one helper's log."""
+    return name, f"{BIN} follow {realm.name} {name}"
 
 
 def window_for(realm, epic, role, n):

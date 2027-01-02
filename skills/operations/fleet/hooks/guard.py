@@ -28,7 +28,7 @@ DENY = {
     "retry": "main does not debug jobs; run fleet show REALM ID and relay it",
     "top": "fleet top is for people; it opens by itself with fleet up",
 }
-INTERNAL = ("worker", "broker", "github-writer", "inbox", "reader", "scaler", "slack")
+INTERNAL = ("worker", "broker", "github-writer", "inbox", "reader", "scaler", "slack", "follow")
 DIRECT = "fleet submit --direct skips the dispatcher; submit the goal without --direct"
 QUESTION = ("main does not question the user; submit the request as it was given, "
             "and the dispatcher decides or reports what it needs")
