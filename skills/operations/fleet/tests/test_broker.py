@@ -4,10 +4,11 @@ import socket
 import sqlite3
 import threading
 import time
+from unittest import mock
 
 from .helpers import RealmCase
 
-from fleet import broker, ledger
+from fleet import broker, ledger, runner
 
 
 class BrokerTest(RealmCase):
@@ -100,6 +101,59 @@ class BrokerTest(RealmCase):
         began = time.monotonic()
         self.assertIsNotNone(self.b.claim("t", "worker", wait=10))
         self.assertLess(time.monotonic() - began, 2)
+
+    def test_retire_refuses_a_worker_with_a_running_job(self):
+        self.b.submit("t", "p")
+        self.b.submit("u", "p")
+        self.b.claim("worker1", "worker")
+        with self.assertRaisesRegex(broker.Refused, "running job"):
+            self.b.retire("worker1")
+        self.assertIsNotNone(self.b.claim("worker1", "worker"))  # not retired by the refusal
+
+    def test_a_retired_name_gets_no_job_and_hello_brings_it_back(self):
+        self.b.submit("t", "p")
+        self.b.retire("worker1")
+        with self.assertRaisesRegex(broker.Refused, broker.RETIRED):
+            self.b.claim("worker1", "worker")
+        self.assertEqual(self.state(1), "queued")
+        self.assertIsNotNone(self.b.claim("worker2", "worker"))  # other names are not affected
+        self.b.submit("u", "p")
+        self.b.hello("worker1", "worker", 1)
+        self.assertIsNotNone(self.b.claim("worker1", "worker"))
+
+    def test_a_claim_already_waiting_is_ended_by_retire(self):
+        got = []
+
+        def wait():
+            try:
+                got.append(self.b.claim("worker1", "worker", wait=30))
+            except broker.Refused as exc:
+                got.append(str(exc))
+
+        thread = threading.Thread(target=wait)
+        thread.start()
+        time.sleep(0.2)
+        self.b.retire("worker1")
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.b.submit("t", "p")
+        self.assertEqual(got, [broker.RETIRED])
+        self.assertEqual(self.state(1), "queued")
+
+    def test_retire_is_an_admin_op_and_a_retired_runner_ends_cleanly(self):
+        self.assertIn("retire", broker.ADMIN_OPS)
+        ended = []
+        with mock.patch.object(runner.broker, "call", lambda path, op, **a: getattr(self.b, op)(**a)), \
+                mock.patch.object(runner.secret, "read", lambda realm, what: ""), \
+                mock.patch.object(runner.board, "watching", lambda *a: None):
+            thread = threading.Thread(target=lambda: ended.append(runner.loop(self.realm, "worker1", "worker")))
+            thread.start()
+            time.sleep(0.3)
+            self.b.retire("worker1")
+            thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(ended, [None])
+        self.assertIsNone(self.b.db.execute("SELECT 1 FROM workers WHERE name = 'worker1'").fetchone())
 
     def test_restart_keeps_jobs_and_old_lease_still_works(self):
         self.b.submit("t", "p")

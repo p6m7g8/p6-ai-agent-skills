@@ -17,9 +17,13 @@ def kept(db) -> set:
     """Ids whose files an unfinished job needs, or whose writes are still in play."""
     keep = set()
     marks = ",".join("?" * len(OPEN))
-    for job in db.execute(f"SELECT parent, needs FROM jobs WHERE state IN ({marks})", OPEN):
+    for job in db.execute(f"SELECT parent, needs, continues FROM jobs WHERE state IN ({marks})", OPEN):
         if job["parent"] is not None:
             keep.add(job["parent"])
+        at = job["continues"]
+        while at is not None and at not in keep:  # the files an open job starts from, and theirs in turn
+            keep.add(at)
+            at = (db.execute("SELECT continues FROM jobs WHERE id = ?", (at,)).fetchone() or [None])[0]
         try:
             keep.update(n for n in json.loads(job["needs"]) if isinstance(n, int))
         except (ValueError, TypeError):

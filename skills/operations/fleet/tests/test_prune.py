@@ -136,3 +136,28 @@ class PruneTest(RealmCase):
         before = self.realm.db.stat().st_mtime_ns
         prune.prune(self.realm, 7, NOW)
         self.assertEqual(self.realm.db.stat().st_mtime_ns, before)
+
+
+class ContinueTest(PruneTest):
+    def chain(self, state, goal=None):
+        """Jobs 1 and 2 failed long ago; a third, in `state`, continues 2, which continued 1."""
+        first, second = self.job("failed", 30, parent=goal), self.job("failed", 30, parent=goal)
+        third = self.job(state, parent=goal)
+        self.db.execute("UPDATE jobs SET continues = ? WHERE id = ?", (first, second))
+        self.db.execute("UPDATE jobs SET continues = ? WHERE id = ?", (second, third))
+        free = self.job("failed", 30, parent=goal)
+        for job in (first, second, free):
+            self.make(f"{job}.3")
+        return first, second, free
+
+    def test_an_open_goal_already_keeps_all_its_jobs(self):
+        goal = self.job("queued")
+        self.db.execute("UPDATE jobs SET kind = 'plan' WHERE id = ?", (goal,))
+        self.chain("queued", goal)
+        self.assertEqual(prune.prune(self.realm, 7, NOW), [])
+
+    def test_an_open_job_keeps_the_whole_chain_it_continues(self):
+        first, second, free = self.chain("running")
+        self.assertEqual(prune.prune(self.realm, 7, NOW), [free])
+        self.db.execute("UPDATE jobs SET state = 'done', finished = 0 WHERE state = 'running'")
+        self.assertEqual(prune.prune(self.realm, 7, NOW), [first, second])

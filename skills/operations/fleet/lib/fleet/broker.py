@@ -10,7 +10,7 @@ import socketserver
 import threading
 import time
 
-from . import handover, intake, ledger
+from . import handover, intake, launcher, ledger
 from .gate import Gate, Refused, check_requests
 from .ledger import ENDED
 
@@ -22,7 +22,9 @@ MAX_PLAN = 12
 MAX_ROUNDS = 3  # plans for one goal; after the last one its dispatcher can only report
 MAX_HELD = 20
 MAX_REASONS = 6
+MAX_REASON = 4000 - len("checker said: ")  # a retry keeps 4000 characters
 MAX_LINE = 1_000_000
+RETIRED = "this worker was retired"
 EPIC = re.compile(r"^[a-z][a-z0-9-]{1,19}$")
 
 
@@ -58,6 +60,43 @@ def earlier(row, shown="") -> str:
     return "".join(f"\n\nEarlier, attempt {one['attempt']}: {one['text']}" for one in found)
 
 
+def history(rows, every=False) -> list:
+    """The kept reasons of jobs that continue one another, oldest first, each with its job id. No text appears twice,
+    unless `every` is set: then each job's own reasons stay, so the newest one names the job it came from."""
+    found, seen = [], set()
+    for row in rows:
+        for one in reasons_of(row):
+            if every or one["text"] not in seen:
+                seen.add(one["text"])
+                found.append({"job": row["id"], **one})
+    return found
+
+
+def said(verdict) -> str:
+    """What a failing verdict says, as one numbered text that fits a reason. Odd types never crash and are never a
+    pass. A long list is shortened item by item, the longest first, so every defect is still named."""
+    def texts(value):
+        value = value if isinstance(value, (list, tuple)) else [value]
+        return [" ".join(str(one).split()) for one in value if one is not None and str(one).strip()]
+
+    items = texts(verdict.get("reasons")) or texts(verdict.get("reason")) or ["no reason given"]
+    if len(items) == 1:
+        return items[0][:MAX_REASON]
+    fixed, keep = 30, 0  # every item is named; only if even 4 characters each cannot fit are the last ones left out
+    while keep < len(items) and fixed + 4 + len(f"\n{keep + 1}. ") <= MAX_REASON:
+        fixed, keep = fixed + 4 + len(f"\n{keep + 1}. "), keep + 1
+    hidden, items = len(items) - keep, items[:keep]
+    room = MAX_REASON - sum(len(f"\n{n}. ") for n in range(1, len(items) + 1)) - (30 if hidden > 0 else 0)
+    share, left = room, len(items)
+    for size in sorted(len(one) for one in items):  # short items keep all; the others divide what remains
+        share = max(room // left, 4)
+        if size > share:
+            break
+        room, left = room - size, left - 1
+    lines = [f"{n}. {one if len(one) <= share else one[:share - 3] + '...'}" for n, one in enumerate(items, 1)]
+    return "\n".join(lines + ([f"(and {hidden} more not shown)"] if hidden > 0 else []))
+
+
 def check_epic(name):
     if name and not EPIC.match(name):
         raise Refused("an epic name is 2 to 20 lowercase letters, digits, and dashes, starting with a letter")
@@ -69,6 +108,7 @@ class Broker(Gate):
         self.db = ledger.connect(realm.db)
         self.lock, self.stop = threading.RLock(), threading.Event()
         self.ready = threading.Condition(self.lock)
+        self.retired = set()  # workers that get no more jobs, until their next hello
 
     @contextlib.contextmanager
     def change(self):
@@ -92,6 +132,42 @@ class Broker(Gate):
         if row is None:
             raise Refused(f"no job {job_id}")
         return dict(row)
+
+    def _chain(self, job) -> list:
+        """The jobs this one continues, nearest first. Each id is lower than the one before, so it always ends."""
+        found, at = [], job
+        while at["continues"] is not None and at["continues"] < at["id"]:
+            with self.lock:
+                at = self.db.execute("SELECT * FROM jobs WHERE id = ?", (at["continues"],)).fetchone()
+            if at is None:
+                break
+            at = dict(at)
+            found.append(at)
+        return found
+
+    def history(self, job_id, every=False):
+        """Every kept reason of a job and of the jobs it continues, oldest first."""
+        job = self.job(job_id)
+        return history([*reversed(self._chain(job)), job], every is True)
+
+    def _may_continue(self, goal, step, at, steps):
+        """A planned job may continue one failed work job of this goal, and only the newest way to continue it."""
+        found = re.fullmatch(r"#([1-9][0-9]*)", step["continues"]) if isinstance(step["continues"], str) else None
+        if step.get("kind", "work") != "work":
+            raise Refused(f"job {at} continues #ID, so it must be a work job")
+        if not found:
+            raise Refused(f"job {at}: continues must be \"#ID\" of a failed work job of this goal")
+        old = self.db.execute("SELECT kind, state, parent FROM jobs WHERE id = ?", (int(found[1]),)).fetchone()
+        if not old or old["kind"] != "work" or old["parent"] != goal["id"]:
+            raise Refused(f"job {at} continues {found[0]}, which is not a work job this goal planned before")
+        if old["state"] != "failed":
+            raise Refused(f"job {at} continues {found[0]}, which is {old['state']}; only a failed job can be continued")
+        newer = self.db.execute("SELECT id FROM jobs WHERE continues = ?", (int(found[1]),)).fetchone()
+        if newer:
+            raise Refused(f"job {at} continues {found[0]}, which #{newer['id']} already continues; "
+                          f"continue #{newer['id']}")
+        if sum(other.get("continues") == step["continues"] for other in steps if isinstance(other, dict)) > 1:
+            raise Refused(f"two jobs of this plan continue {found[0]}; only one may")
 
     def _add(self, kind, title, prompt, **more):
         row = {"kind": kind, "title": title[:120], "prompt": prompt, "state": "queued", "created": time.time(), **more}
@@ -187,7 +263,7 @@ class Broker(Gate):
             raise Refused(f"unknown role {role!r}")
         deadline = time.monotonic() + min(float(wait), 60)
         while True:
-            with self.change_if_any(role, epic) as job:
+            with self.change_if_any(role, epic, worker) as job:
                 if job:
                     lease, now = secrets.token_hex(16), time.time()
                     self.db.execute(
@@ -197,7 +273,9 @@ class Broker(Gate):
                     self.log(job["id"], f"started by {worker}")
                     if job["kind"] == "plan":
                         self._drop_stuck(job["id"])
-                    return self.job(job["id"])
+                    row = self.job(job["id"])
+                    row["chain"] = [[one["id"], one["attempt"]] for one in self._chain(row)]
+                    return row
             with self.ready:
                 left = deadline - time.monotonic()
                 if left <= 0:
@@ -223,12 +301,15 @@ class Broker(Gate):
                     text += f"\n\nWhat was wrong: {row['feedback']}"
                 text += earlier(row, text)
             asked = [f"{w['action']} {w['state']}" for w in writes if w["job"] == row["id"]]
-            found.append({**{key: row[key] for key in ("id", "kind", "title", "state")}, "text": text, "writes": asked})
+            found.append({**{key: row[key] for key in ("id", "kind", "title", "state", "continues")}, "text": text,
+                          "writes": asked})
         return found
 
     @contextlib.contextmanager
-    def change_if_any(self, role, epic):
+    def change_if_any(self, role, epic, worker=""):
         with self.lock:
+            if worker in self.retired:  # checked every time round, with the lock held, so no job slips in
+                raise Refused(RETIRED)
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 yield self._pick(role, epic)
@@ -374,7 +455,7 @@ class Broker(Gate):
             self._set(parent["id"], "done", "passed its check")
             self._ask_writes(parent)
         else:
-            self._retry(parent, "checker said: " + str(verdict.get("reason", "no reason given")))
+            self._retry(parent, "checker said: " + said(verdict))
 
     def _plan(self, job, result):
         """A dispatcher ends each round with more jobs, which bring the goal back to it, or with its final report."""
@@ -402,6 +483,8 @@ class Broker(Gate):
                     raise Refused(f"job {at} may only need earlier jobs, or done jobs of this goal as \"#ID\"")
                 if step.get("kind", "work") not in ("work", "research", "lookup"):
                     raise Refused(f"job {at} must be work, research, or lookup")
+                if "continues" in step:
+                    self._may_continue(job, step, at, steps)
                 if step.get("kind") == "lookup":
                     self._may_look_up(step)
                 if step.get("kind") == "research":
@@ -417,7 +500,8 @@ class Broker(Gate):
                 prompt = json.dumps({"source": step["source"], "words": prompt})
             epic = "" if kind == "lookup" else job["epic"]  # one reader serves every epic
             ids.append(self._add(kind, str(step["title"]), prompt, parent=job["id"], epic=epic,
-                                 repo=job["repo"] if kind == "work" else "", needs=needs, checked=int(kind == "work")))
+                                 repo=job["repo"] if kind == "work" else "", needs=needs, checked=int(kind == "work"),
+                                 continues=int(step["continues"][1:]) if "continues" in step else None))
             # By a later round the dispatcher has read private results and strangers' words, so even `free` asks.
             if kind == "research" and (self.realm.research == "ask" or job["round"]):
                 self._set(ids[-1], "held", "a model wrote this web question; a person must accept it")
@@ -454,6 +538,12 @@ class Broker(Gate):
                 raise Refused(f"job {job_id} may have written something; submit a new job instead")
             if job["kind"] == "check":
                 raise Refused(f"retry job {job['parent']}, the work this check is for")
+            last = self.db.execute("SELECT id, state FROM jobs WHERE parent = ? AND kind = 'check' ORDER BY id DESC",
+                                   (job_id,)).fetchone()
+            if job["kind"] == "work" and job["state"] == "review" and last and last["state"] == "failed":
+                self._set(last["id"], "queued", "queued again by a person; the work itself was fine")
+                self._set(job_id, "checking", "waiting for a checker")
+                return
             self._set(job_id, "queued", "queued again by a person")
 
     def cancel(self, job_id):
@@ -491,6 +581,20 @@ class Broker(Gate):
         with self.change():
             self.db.execute("INSERT OR REPLACE INTO workers VALUES (?, ?, ?, ?, ?, ?)",
                             (name, role, pid, window, time.time(), epic))
+            self.retired.discard(name)
+
+    def retire(self, name):
+        """Refuse if this worker has a running job; otherwise it gets no more jobs until its next hello.
+
+        The scaler calls this before it closes a window. It is one step under the lock, so a claim cannot slip in.
+        """
+        if not name or not isinstance(name, str):
+            raise Refused("a worker name is required")
+        with self.ready:
+            if self.db.execute("SELECT 1 FROM jobs WHERE state = 'running' AND worker = ?", (name,)).fetchone():
+                raise Refused(f"{name} has a running job")
+            self.retired.add(name)
+            self.ready.notify_all()  # a claim that is already waiting looks again
 
     def goodbye(self, name):
         with self.change():
@@ -499,7 +603,8 @@ class Broker(Gate):
 
 ADMIN_OPS = {"submit", "claim", "beat", "finish", "cancel", "retry", "offer",
              "accept", "note", "hello", "goodbye", "job", "write", "decide",
-             "claim_write", "finish_write", "outcomes", "untold", "told", "alerts", "delivered", "quit"}
+             "claim_write", "finish_write", "outcomes", "history", "untold", "told", "alerts", "delivered", "quit",
+             "retire"}
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -553,6 +658,7 @@ def serve(realm):
         fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise Refused(f"a broker for {realm.name} is already running") from None
+    launcher.mark_lock(hold, str(os.getpid()))
     with Server(realm.socket, broker) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         while True:
@@ -561,4 +667,5 @@ def serve(realm):
             broker.budget_check()
             if broker.stop.wait(10):
                 time.sleep(0.2)  # let the answer to `quit` go out
+                launcher.mark_lock(hold, "stopped")
                 return

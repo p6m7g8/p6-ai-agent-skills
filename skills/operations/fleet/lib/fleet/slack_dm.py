@@ -268,7 +268,7 @@ class Bridge:
         head, colon, goal = text.partition(":")
         words = head.split()
         if text.lower() == "status":
-            lines = top.render(self.realm, top.snapshot(self.realm), 90)[0][:-1]
+            lines = top.render(self.realm, top.snapshot(self.realm), 90, status=True)[0][:-1]
             self.mono("\n".join(line.rstrip() for _, line in lines))
         elif colon and goal.strip() and words and words[0].lower() == "do" and len(words) <= 2:
             try:

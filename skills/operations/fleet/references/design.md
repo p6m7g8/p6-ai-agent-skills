@@ -17,11 +17,64 @@ iTerm windows                             no window
 ## Job states
 
 `queued`, `running`, `checking`, then `done`, `failed`, `cancelled`, or `review`. `review` means a person must look:
-the check never finished, or the job may have written something and must not simply run again.
+the check never finished, or the job may have written something and must not simply run again. `fleet retry` of a
+`work` job in `review` whose newest check ended `failed` (and that wrote nothing) queues only that check and puts the
+work back to `checking`; the check gets `MAX_ATTEMPTS` more attempts, and the work is not redone.
+
+These are the stored states. `fleet top` and `fleet status` split a stored `queued` in three, for display only:
+`queued` is work that could run now but has no free worker, `underway` is a goal whose planned jobs are still open,
+and `waiting` is any other job that cannot start yet (it needs an earlier job, is blocked by one that ended badly, or
+the day budget is spent). The broker, the scheduler, and the ledger still see `queued`.
 
 A job whose needed job fails stays `queued` and says what blocks it. `fleet retry` on the failed job frees both.
 Cancelling a job also cancels the queued jobs that need it.
-`fleet top` shows why each queued job waits, using the same rule the broker uses to hand out work.
+`fleet top` shows why each queued job waits, using the same rule the broker uses to hand out work. It has one row for
+each window (also an idle one) and one for each helper (broker, scaler, github-writer, slack, inbox, reader), for the
+helpers this realm's config calls for. A window whose worker died, or that holds a job and is dead, is red as `lost`;
+one opened in the last minute that has not said hello is `starting`. A worker closed by `fleet down` has no row.
+Each row has a MODEL (`model/effort` as in the window title; the ledger's model for a job that ran, else the role's
+configured one; empty for `top`, helpers and lookups) and an EPIC (`central` for none). They come before NOW, TRY and
+ETA, which give way first. With under 30 cells left for JOB, both move to the start of the JOB text. The reader has one
+row, the helper row, which also shows its lookup; a live reader with no helper row (no lookups configured) keeps its
+window row. A job in `checking` is built and its worker is free: its row says `built; checker1 is reviewing it` (or
+`built; waits for a checker`) and names no worker, and the checker's row says `reviewing #N: title`. Display only.
+A running job is shown on its window's row only. Jobs with no window (queued, checking, held, review, a stalled one
+with no row, a failed one) are listed under JOBS with the reason they wait. A failed job leaves the screen 10 seconds
+after it failed, decided when the screen is drawn; `review` and `held` stay. `fleet status` (and the Slack
+`status`) prints the same view with every failed job, plus the finished jobs, and is the only one main reads.
+Live content fills the window and the help bar is on its last line. Long window and job titles wrap, never cut; a
+nested `|_` row is one line, cut to fit the JOB column. When the window is too short for it all, a line says how many
+lines are out of sight above and/or below (blank padding is not counted). Every window and helper row can be selected
+with up/down, and a window row's selection covers its nested rows. Enter goes to the window of a row that has one and
+does nothing on a helper without one. A selected row taller than the room shows its start.
+
+REQUESTS lists the user's goals that have not ended, oldest first (by id), numbered, with when each came, its state
+(`planning now`, `waits for its N jobs, K ended`, `queued` or why it waits, `needs you: review`) and its title. A goal
+is a `plan` job, or a job given directly with no parent; an item from outside that is still `held` is not one, and stays
+under JOBS. A goal listed there is not repeated under JOBS. A running job shows an ETA: the median of the run times
+of the last 20 done jobs of the same kind and model, at least 3 of them, else nothing. A run is timed from its last
+`started by` event to the next event of that job, so the wait for a claim and for a checker is not in it, and failed or
+lost runs (which are followed by a later start) are not. It shows as `~4m` left, and `late` when the run has passed the
+usual time, never zero or a negative. The median is read at most once a minute.
+
+A helper writes its pid into its own `NAME.lock` after it holds the lock, and `stopped` on a clean end (the broker does
+the same in `serve`). A copy that loses the lock does not touch the file. Top reads the file and asks whether the pid
+lives; it never takes the lock, as a helper that starts at that moment would see it held and exit. Empty file: a helper
+from before this change, shown as `unknown` until it is restarted. No file: `not started` (a login may be missing).
+A pid and no `stopped`, and the process gone: `dead`, in red. Not covered: a helper ended by SIGTERM (or any kill) is
+shown `dead`, as it cannot write `stopped`; a pid reused by another program shows as running; the window's
+"opened a moment ago" grace uses the time windows.json last changed.
+
+A NOW column sits right of JOB: the tool a running Claude is using (name and a short hint of its input), else its
+latest words, cut to one line. It is dropped before JOB when the window is narrow. Subagents and background tasks
+that the Claude started and that still run appear right under its row as `|_` rows (the same ASCII in both modes)
+and go when they end, and all go when the run ends. `activity.py` makes this: the runner feeds it each line of Claude's
+stream-json output, and it writes `jobs/ID.ATTEMPT.now` (mode 0600, replaced atomically, at most once a second, with
+a timer so the last state is not lost, removed when the run ends; `prune` would also remove it). It never raises into
+the runner. The text comes from a model or from outside, so it is cleaned (controls, escapes, newlines, bidirectional
+marks), cut to a bound when written, and cleaned again when top reads it; a file of the wrong shape, too large,
+half written, or of another attempt shows nothing. It is shown by `fleet top` only: never in `fleet status`, the Slack
+`status`, an alert, an event, the ledger, a log, or any model's context.
 
 A run that never reports its cost counts as its full job budget, so lost runs cannot slip past the day budget.
 
@@ -40,7 +93,34 @@ A goal belongs to a dispatcher from start to end. It stays one job in the ledger
 Main never asks the user a question of its own and never does prompt work. It submits the request as it was given. The
 dispatcher decides what it can, says which reading it chose, and asks the person only for access, approval, or a
 decision that is theirs. Main passes that on as the report gave it, which is the fleet speaking, not a question of
-main's. `fleet top` only reads the ledger: it runs no model and asks nothing.
+main's. `fleet top` only reads the ledger and windows.json: it runs no model and asks nothing.
+
+A planned `work` job may carry `"continues": "#ID"` (ledger column `continues`). `_plan` accepts it only for a `failed`
+`work` job this goal planned earlier that no other job continues yet; `cancelled` and `review` jobs are refused. The new
+job starts like a retry, but from the chain: its own earlier attempts first, then the attempts of the job it continues,
+newest first, then the one that job continued (ids only fall, so the chain ends). Every rule for one archive holds for
+each. The prompt names the job and attempt the folder came from and lists the kept reasons of the whole chain, oldest
+first (`broker.history`). It gets only the `needs` it lists, its own attempts and check. `prune` keeps the files of an
+open goal's jobs and of every job an open job continues. The returning dispatcher is told which failed jobs can be
+continued.
+
+How a job continues after a failure (each kind of failure, for every kind of job):
+
+| Job | Budget stop, time limit, or dead runner | Reply refused by the broker |
+| :- | :- | :- |
+| `work` | Its files are packed (salvaged if the runner died) and restored; reasons are listed | Same |
+| `check` | Starts again, with the notes of the newest earlier attempt that has some | Also shows that reply and why |
+| `plan` | Same, counting only attempts of this round (above `base`) | Same |
+| `research`, `lookup` | Starts again: it has no files and writes no notes | Starts again |
+
+A checker and a dispatcher add to `../requests/notes.md` as they go. The next attempt's runner packs only `requests` of
+the newest earlier attempt that has a marker, the same lazy way, reads `requests/notes.md` from that archive only
+(`handover.read`, 20,000 bytes; a link, a large file, or a broken archive means none), and passes it through `clean`.
+An attempt with empty notes does not hide an older one's. The reply comes from the ledger row: it is shown only when
+the newest kept reason is not the runner's, equals the row's `feedback`, and is of the attempt just before this one
+(above `base` for a plan, whose row is cleared when a round ends), so a run that failed without a reply or went
+silent later never shows an old text. Both go in the prompt as data from an unfinished run; a checker is also told they
+are leads to confirm and never make a pass easier. Nothing but the reply itself is ever read as a verdict.
 
 One goal gets at most 3 plans of at most 12 jobs. After the third, only a report is accepted. Each round has its own
 3 attempts, and a dispatcher that uses them up leaves the goal `failed`. The day budget covers every round.
@@ -52,7 +132,13 @@ may be private or written by strangers, so its web questions are then `held` eve
 
 The dispatcher's window shows job control, not the model's transcript (`lib/fleet/board.py`). It prints a header for
 each goal (round, and the jobs that came back), then only a quiet `thinking` line with the time and step count, never
-the reply or tool inputs. When the round ends it reads what the broker accepted from the ledger: the new jobs with their
+the reply or tool inputs. One window runs up to 4 planning rounds at once (`launcher.PLAN_SLOTS`), each with its own
+claim, lease, heartbeat, box, and Claude, all under the window's one name, so `retire` refuses while any has a job. It
+has one `hello`, one `goodbye` (after every slot ended), one title, and one watch. Every line of a round is marked with
+its goal number (`#12`) and each block is printed whole. If the broker retires the window, all slots end. If a slot
+fails unexpectedly, all stop claiming, running plans finish, and the window ends with that error. Ctrl-C stops every
+Claude. Other roles run one job at a time. When the round ends it reads what the broker accepted from the ledger: the
+new jobs with their
 real ids, states, and needs, or the report, or why the plan was refused. While its goals' jobs run, a thread reads the
 ledger read only and prints one line for each state change, with the exact `fleet accept`, `cancel`, `show`, or
 `decide` command, for a person watching the window (main does not relay it). The watch follows the open goals of its
@@ -71,7 +157,7 @@ fleet submit p6 "Search" "Build ..." --epic search
 ```
 
 `fleet submit` gives the goal to a dispatcher. `--direct` skips it for one plain job outside any epic. The broker refuses
-direct work in an epic. A goal has one dispatcher at a time; an epic may have several (see Scaling).
+direct work in an epic. A goal has one planning round at a time, and any dispatcher of its group may take the next.
 
 Each window is titled `REALM (role) N [model/effort]`, for example `p6 (worker) 1 [sonnet-5-5/high]`. A window in an
 epic
@@ -93,16 +179,47 @@ and opens more dispatchers, workers, and checkers when ready jobs wait. Plain co
 
 - It works per group (epic, or none) and role, and only in a group that already has windows. It never reopens a group
   closed by
-  `fleet down --epic`. Extra windows stay open until `fleet down`.
-- A dispatcher window is opened when ready goals (kind `plan`) wait and no dispatcher in that group is idle. A goal that
-  waits for its own jobs is not ready. Two dispatchers in one group are safe: the broker gives each goal to one of them
-  at a time through its lease, and each window is titled by its own number (`board.py` is read-only and keeps no shared
-  state).
+  `fleet down --epic`.
+- A dispatcher plans up to 4 goals at once. Plans usually take 30 to 90 seconds, so 4 slots clear a burst, and 120
+  seconds (`SLOT_WAIT`) is longer than one plan, so the slots are really full. Contention in a group means: every live
+  dispatcher has all 4 slots in use, none is in its grace period, and a ready goal has waited over 120 seconds. Only
+  then it opens ONE more dispatcher for the group in that round. A goal that waits for its own jobs is not ready, is no
+  load, and never counts as waiting. The wait is measured from when the scaler first saw the goal ready, kept in memory,
+  forgotten when the goal is not ready, and started again by a restart (the safe side). A group whose dispatchers are
+  all dead, with a ready goal, gets its window back at once under its own name. Two dispatchers in one group are safe:
+  the broker gives each goal to one of them at a time through its lease, and each window is titled by its own number
+  (`board.py` is read-only and keeps no shared state).
 - `max_workers` for each role (dispatchers included, over all groups) and the day budget are the ceiling. It opens a
   window only if spent today plus
   `job_budget_usd` for each running job, each idle window with work, and each new window fits.
+  For dispatchers it counts each running plan, not each window, and the ready goals that free slots of live
+  dispatchers are about to take (at most the free slots).
 - A window with no live worker is replaced under its own name. A new window has 60 seconds to say hello.
-- If opening fails, it waits longer and notes it once. `windows.hold` keeps `up`, `down`, and it apart.
+- If opening fails, it waits longer before it opens again, and notes it once. `windows.hold` keeps `up`, `down`, and
+  it apart.
+
+### Closing
+
+- It closes only a window it opened as an extra. The names are kept in `extras.json`, beside `windows.json`, so a
+  restart of the scaler keeps them. A window with no mark is never closed. `up` asking for an extra's name, `down`,
+  and any close remove the mark. A dead window the scaler replaces under its name stays what it was.
+- An extra closes after 10 minutes (`IDLE_AFTER`) in which the scaler saw it without a job. A job resets the time, and
+  so does recent work in the ledger, for a job too short for two rounds to see. After a restart the time starts again.
+  An extra with no live worker closes after the same time, as it takes up a place under `max_workers`. An extra
+  dispatcher that keeps getting goals is not idle, so it stays until it has had none for the idle time. It never closes
+  while a plan runs in it, as `retire` refuses.
+- It never closes below what the user started: the windows with no mark, for each group and role, and a dead one of
+  them does not count as live. It does not close in a group and role that has ready jobs, in a window's grace period,
+  or in a round that opened a window for that group and role. It closes at most one for each group and role in a round,
+  the highest number first. So it does not open and close in a loop.
+- It first asks the broker to `retire` the worker. The broker refuses if that worker has a running job. Otherwise it
+  gives that name no more jobs, even to a claim that is already waiting, until the next `hello` for the name. The
+  window closes only after that. A retired worker ends cleanly. If the broker refuses, or is an older one that does not
+  know `retire`, or does not answer, the window stays open and the scaler asks again after another idle time. It
+  notes each close once: `scaler closed worker2: idle for 10 minutes`.
+- If osascript times out, the window stays listed. Closing waits as opening does after a failure, doubling from 60 to
+  900 seconds, and notes it once. Opening is not delayed by it, and a failed open does not delay closing.
+  An osascript error is taken as the window being gone already.
 
 ## Walls
 
@@ -131,10 +248,26 @@ failed with `could not run` is not packed, because its box may be half filled.
 A retry of a `work` job starts from the newest earlier attempt that left an archive, restored with `.git` and never
 touched by git outside a sandbox (a resumed start writes nothing through its paths). An attempt with no archive, or a
 broken one, is passed over; with none usable the start is fresh. A GitHub repo's `base` file is copied from that box.
+If the runner or the Mac died mid run, no archive exists, so it is made lazily when the next attempt starts. Once
+Claude is started, a marker `ID.N.run` with its process id is written beside the box; its presence means the box was
+completely filled. A box with no marker is never salvaged. For one with a marker and no archive, the retry signals
+the recorded process group (SIGTERM, then SIGKILL) only if that pid's command line still holds exactly `ID.N.json`,
+then packs the box with `handover.save`, inside its own sandbox. A failed pack passes that attempt over. The prompt
+then says the run was cut off, so the worker checks `git status` and `git fsck` first. A result that cannot reach a
+restarting broker is sent again for about the lease timeout, and a second send that is refused counts as dropped.
 The prompt then says the folder holds earlier work, which may be unfinished, so a small fix stays small. Each retry
 keeps the reasons of earlier attempts in the ledger's `reasons` column (each up to 4000 characters, no repeats, at most
 6; over that, the oldest runner reason goes first, and the oldest checker reason only when no runner one is left).
 The prompt lists them oldest first, and `fleet show` and `outcomes` add them to a failed job's report.
+
+A checker goes through the whole job and replies `{"verdict": "fail", "reasons": [...]}`, most serious first (the old
+`reason` string still works; a fail with neither is `no reason given`). `broker.said` makes one numbered text, and a
+list too long for 4000 characters is shortened item by item, the longest first, so each defect stays named (only a
+list too long for 4 characters each loses its last items). When checker reasons exist for the job or the jobs it
+continues, the check prompt lists them (never a runner's) as data, and says to confirm them, study what changed, then
+judge everything afresh. The version the newest one was about (read with `every`, so a repeated text still names its
+newest job) goes to `box/before` without `.git` and `.needs`: from its sealed bundle if it has one (`check_out`), else
+through `handover.restore`. If that fails there is no `before`, and the prompt does not mention it.
 
 `tests/test_escape.py` tries to get through each one. If a new runtime version changes its profile, the fleet refuses
 to start until the added denials are checked again.

@@ -2,6 +2,7 @@
 import argparse
 import contextlib
 import fcntl
+import os
 import re
 import shutil
 import subprocess
@@ -85,8 +86,13 @@ def only_one(loop):
             try:
                 fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                return
-            loop(realm)
+                return  # a copy that lost the lock must not touch the file
+            launcher.mark_lock(hold, str(os.getpid()))
+            try:
+                loop(realm)
+            except KeyboardInterrupt:
+                pass
+            launcher.mark_lock(hold, "stopped")  # not reached if the loop fails: the pid stays, and top says dead
     return run
 
 
@@ -103,6 +109,14 @@ def plan_windows(realm, args, have):
         if total > realm.max_workers:
             raise SystemExit(f"fleet: that makes {total} {role}s; {realm.name} allows {realm.max_workers} in all")
     return [(name, command) for name, command in plan.items() if name not in have]
+
+
+def asked_for(realm, args) -> set:
+    """Every window name `up` asks for, open already or not."""
+    names = {"top"}
+    for role, count in (("dispatcher", 1), ("worker", args.workers), ("checker", args.checkers)):
+        names.update(launcher.window_for(realm, args.epic, role, n)[0] for n in range(1, count + 1))
+    return names
 
 
 def up(realm, args):
@@ -124,6 +138,7 @@ def open_all(realm, args, windows):
     if realm.lookups:
         background(realm, "reader")
     background(realm, "scaler")
+    windows.adopt(asked_for(realm, args))  # a window the scaler opened, asked for here, is now the user's
     for name, command in plan:
         windows.open(name, command)
     print(f"{realm.name}: {len(windows.all())} windows open")
@@ -158,6 +173,8 @@ def show(realm, args):
     if job["kind"] == "plan":
         for one in broker.call(realm.socket, "outcomes", job_id=args.id):
             print(runner.clean(f"  #{one['id']} {one['kind']} {one['state']}: {one['title']}"))
+    if job.get("continues"):
+        print(f"  continues #{job['continues']}: it started from that job's files and reasons")
     print(runner.clean(text))
     if job["state"] == "failed":
         if not text.startswith(job["feedback"]):
@@ -243,7 +260,7 @@ def clear(realm, args):
 
 
 def status(realm, args):
-    for _, line in top.render(realm, top.snapshot(realm), 120, everything=True)[0][:-1]:
+    for _, line in top.render(realm, top.snapshot(realm), 120, status=True)[0][:-1]:
         print(line.rstrip())
 
 

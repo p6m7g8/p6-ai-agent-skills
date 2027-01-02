@@ -4,7 +4,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-VERSION = 6  # raise this with every change to SCHEMA
+VERSION = 7  # raise this with every change to SCHEMA
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL,
@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   result TEXT NOT NULL DEFAULT '', feedback TEXT NOT NULL DEFAULT '', cost REAL NOT NULL DEFAULT 0,
   session TEXT NOT NULL DEFAULT '', wrote INTEGER NOT NULL DEFAULT 0,
   writes TEXT NOT NULL DEFAULT '[]', reasons TEXT NOT NULL DEFAULT '[]',
-  round INTEGER NOT NULL DEFAULT 0, base INTEGER NOT NULL DEFAULT 0);
+  round INTEGER NOT NULL DEFAULT 0, base INTEGER NOT NULL DEFAULT 0, continues INTEGER);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, id);
 CREATE TABLE IF NOT EXISTS events (ts REAL NOT NULL, job INTEGER, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS spend (ts REAL NOT NULL, job INTEGER, usd REAL NOT NULL);
@@ -123,3 +123,13 @@ def waiting_for(db: sqlite3.Connection, job, day_budget: float) -> str:
     if left:
         return "waits for its jobs: " + ", ".join(f"#{n}" for n in left)
     return ""
+
+
+def shown_state(db: sqlite3.Connection, job, why: str) -> str:
+    """The state the views show for a stored one. `queued` stays only for work that could run now: a goal whose
+    planned jobs are open is `underway`, and any other job with a reason from `waiting_for` is `waiting`."""
+    if job["state"] != "queued":
+        return job["state"]
+    if job["kind"] == "plan" and still_open(db, job["id"]):
+        return "underway"
+    return "waiting" if why else "queued"
