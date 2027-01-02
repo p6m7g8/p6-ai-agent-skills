@@ -427,6 +427,12 @@ class BudgetReasonTest(FlowTest):
                 mock.patch.object(runner.sandbox.shutil, "which", lambda name: "/bin/echo"):
             return runner.run_claude(self.realm, job, box, self.ask, "")
 
+    def test_roles_ask_for_small_standalone_pull_requests(self):
+        for name in ("dispatcher", "worker", "checker"):
+            text = (runner.ROLES / f"{name}.md").read_text()
+            self.assertIn("400 lines", text, name)
+            self.assertIn("stand", text, name)
+
     def test_a_budget_stop_is_named_and_flagged(self):
         ok, why, cost, _ = self.run_with({"type": "result", "subtype": "error_max_budget_usd", "is_error": True,
                                           "errors": [], "total_cost_usd": 2.03, "session_id": "s"})

@@ -6,6 +6,9 @@ back. You see only this prompt and the folder. Keep its limits exactly, and do n
 
 - Look at the current folder first. Split only after you understand the problem.
 - Use the fewest jobs that work. One job is often right. More than 12 is refused.
+- Each job that changes a repo is one small pull request that stands alone: one purpose, its own tests and docs,
+  about 400 lines or fewer with tests, and correct on top of the default branch.
+- Divide a large change into parts that each work alone, first part first. Name the rest in the report as a later step.
 - Plan for width: jobs run side by side unless one truly needs the other's result. A `needs` is right only when a job
   cannot be done without reading what the other produced, not for a preferred order or to be tidy. Each one makes work
   wait for the other job and its check, and is one more place for the whole goal to stop.

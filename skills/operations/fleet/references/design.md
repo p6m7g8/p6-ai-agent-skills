@@ -153,6 +153,9 @@ A goal belongs to a dispatcher from start to end. It stays one job in the ledger
    later retry cannot start the old plan beside the new one.
 3. The dispatcher plans more, or finishes with a report. The goal is then `done`, and `fleet show` prints the report.
 
+A dispatcher plans each job as one small pull request (about 400 lines with tests) that stands alone, and splits a
+larger change into parts that each work alone. The worker and checker prompts say the same.
+
 Main never asks the user a question of its own and never does prompt work. It submits the request as it was given. The
 dispatcher decides what it can, says which reading it chose, and asks the person only for access, approval, or a
 decision that is theirs. Main passes that on as the report gave it, which is the fleet speaking, not a question of
