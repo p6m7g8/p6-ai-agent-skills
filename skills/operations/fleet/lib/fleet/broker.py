@@ -150,6 +150,19 @@ class Broker(Gate):
         job = self.job(job_id)
         return history([*reversed(self._chain(job)), job], every is True)
 
+    def _may_choose_repo(self, goal, step, at):
+        """A work job may name the goal's own repo, or one repo of the group the goal is on."""
+        repo, own = step["repo"], goal["repo"]
+        if step.get("kind", "work") != "work":
+            raise Refused(f"job {at}: only a work job has a repo")
+        if not isinstance(repo, str):
+            raise Refused(f"job {at}: repo must be text")
+        if not own:
+            raise Refused(f"job {at}: this goal has no repo, so a job cannot choose one")
+        if repo != own and not (repo in self.realm.repos and repo.startswith(own + "/")):
+            raise Refused(f"job {at}: repo must be {own!r} or one of its repos named {own}/NAME in realm "
+                          f"{self.realm.name}")
+
     def _may_continue(self, goal, step, at, steps):
         """A planned job may continue one failed work job of this goal, and only the newest way to continue it."""
         found = re.fullmatch(r"#([1-9][0-9]*)", step["continues"]) if isinstance(step["continues"], str) else None
@@ -157,11 +170,14 @@ class Broker(Gate):
             raise Refused(f"job {at} continues #ID, so it must be a work job")
         if not found:
             raise Refused(f"job {at}: continues must be \"#ID\" of a failed work job of this goal")
-        old = self.db.execute("SELECT kind, state, parent FROM jobs WHERE id = ?", (int(found[1]),)).fetchone()
+        old = self.db.execute("SELECT kind, state, parent, repo FROM jobs WHERE id = ?",
+                          (int(found[1]),)).fetchone()
         if not old or old["kind"] != "work" or old["parent"] != goal["id"]:
             raise Refused(f"job {at} continues {found[0]}, which is not a work job this goal planned before")
         if old["state"] != "failed":
             raise Refused(f"job {at} continues {found[0]}, which is {old['state']}; only a failed job can be continued")
+        if step.get("repo", old["repo"]) != old["repo"]:
+            raise Refused(f"job {at} continues {found[0]}, so its repo must be {old['repo']!r}, as that job's")
         newer = self.db.execute("SELECT id FROM jobs WHERE continues = ?", (int(found[1]),)).fetchone()
         if newer:
             raise Refused(f"job {at} continues {found[0]}, which #{newer['id']} already continues; "
@@ -483,6 +499,8 @@ class Broker(Gate):
                     raise Refused(f"job {at} may only need earlier jobs, or done jobs of this goal as \"#ID\"")
                 if step.get("kind", "work") not in ("work", "research", "lookup"):
                     raise Refused(f"job {at} must be work, research, or lookup")
+                if "repo" in step:
+                    self._may_choose_repo(job, step, at)
                 if "continues" in step:
                     self._may_continue(job, step, at, steps)
                 if step.get("kind") == "lookup":
@@ -499,8 +517,12 @@ class Broker(Gate):
             if kind == "lookup":
                 prompt = json.dumps({"source": step["source"], "words": prompt})
             epic = "" if kind == "lookup" else job["epic"]  # one reader serves every epic
+            repo = step.get("repo", job["repo"])
+            if "continues" in step and "repo" not in step:  # a continuation keeps the repo of the job it continues
+                old = self.db.execute("SELECT repo FROM jobs WHERE id = ?", (int(step["continues"][1:]),)).fetchone()
+                repo = old["repo"]
             ids.append(self._add(kind, str(step["title"]), prompt, parent=job["id"], epic=epic,
-                                 repo=job["repo"] if kind == "work" else "", needs=needs, checked=int(kind == "work"),
+                                 repo=repo if kind == "work" else "", needs=needs, checked=int(kind == "work"),
                                  continues=int(step["continues"][1:]) if "continues" in step else None))
             # By a later round the dispatcher has read private results and strangers' words, so even `free` asks.
             if kind == "research" and (self.realm.research == "ask" or job["round"]):
