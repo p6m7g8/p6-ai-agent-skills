@@ -47,6 +47,7 @@ Run `bin/fleet` from this folder.
 | Ask one question of the web | `fleet submit REALM "title" "question" --research` |
 | Stop one goal and its jobs | `fleet cancel REALM ID` |
 | Stop | `fleet down REALM` |
+| Restart on new code (people only) | `fleet restart REALM`; cut off? run again; nothing after `fleet down` |
 
 About the start row: it opens only control (`top`) and the global dispatcher. Workers and checkers live inside epics,
 and the scaler opens an epic's windows by itself when its jobs are ready, up to `max_workers` and the day

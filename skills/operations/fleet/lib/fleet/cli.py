@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import (broker, config, follow, gate, github_writer, handover, inbox, launcher, ledger, prune, reader, runner,
-               sandbox, scale, secret, slack_dm, top)
+               restart, sandbox, scale, secret, slack_dm, top)
 
 BIN = launcher.BIN
 
@@ -149,6 +149,8 @@ def asked_for(realm, args) -> set:
 def up(realm, args):
     windows = launcher.Windows(realm)
     with windows.hold():  # the scaler cannot open windows between the plan and the opening
+        if restart.taken_down(realm):
+            restart.path(realm).unlink(missing_ok=True)  # only `up` lifts the mark `down` left
         open_all(realm, args, windows)
 
 
@@ -160,14 +162,19 @@ def started(realm) -> list:
     return [name for name in launcher.HELPERS if on[name]]
 
 
-def open_all(realm, args, windows):
-    plan = plan_windows(realm, args, windows.all())
+def start_helpers(realm) -> list:
     secret.read(realm, "claude")
     start_broker(realm)
     names = started(realm)
     for name in names:
         if name != "broker":
             background(realm, name)
+    return names
+
+
+def open_all(realm, args, windows):
+    plan = plan_windows(realm, args, windows.all())
+    names = start_helpers(realm)
     windows.adopt(asked_for(realm, args))  # a window the scaler opened, asked for here, is now the user's
     if args.epic:
         windows.set_closed(args.epic, False)  # a person opens it again
@@ -185,14 +192,17 @@ def down(realm, args):
         if args.epic:
             broker.check_epic(args.epic)
             windows.set_closed(args.epic)  # the scaler leaves it shut until up --epic
+        else:
+            restart.save(realm, restart.DOWN)  # a restart never undoes this; only `up` does
         for name in list(windows.all()):
             if not args.epic or name.startswith(f"{args.epic}."):
                 windows.close(name)
+        answers = not args.epic and running(realm)  # looked at with the hold: no restart is starting the broker
     if args.epic:
         print(f"{realm.name}: closed the windows of {args.epic}. Its queued jobs are kept; "
               f"open it again with fleet up {realm.name} --epic {args.epic}.")
         return
-    if running(realm):
+    if answers:
         broker.call(realm.socket, "quit")
         wait_gone(realm)
     print(f"{realm.name} is down. Queued jobs are kept.")
@@ -331,6 +341,8 @@ def main(argv=None):
     open_up.add_argument("--epic", default="", help="open or enlarge this epic by hand")
     add("down", down, "close the fleet's windows and stop its broker").add_argument(
         "--epic", default="", help="close only this epic's windows")
+    add("restart", lambda r, a: restart.run(r, a.wait), "stop a running fleet and start it on the code on disk"
+        ).add_argument("--wait", type=int, default=restart.DRAIN, help="seconds to wait for running jobs to end")
     one = add("submit", submit, "give the global dispatcher a goal")
     one.add_argument("title")
     one.add_argument("prompt", help="the goal, or - to read it from standard input")
