@@ -5,11 +5,15 @@ import unicodedata
 
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 FANCY = {"running": "●", "queued": "○", "checking": "◐", "underway": "◑", "waiting": "◌", "review": "◆", "held": "■",
-         "stalled": "▲", "failed": "✖", "done": "✔", "cancelled": "⊘"}
+         "stalled": "▲", "failed": "✖", "done": "✔", "cancelled": "⊘", "idle": "·", "lost": "✖", "dead": "✖",
+         "stopped": "–", "unknown": "?", "never": "–", "up": "●", "starting": "◌", "child": " "}
 PLAIN = {"running": "*", "queued": ".", "checking": "~", "underway": ">", "waiting": ":", "review": "?", "held": "=",
-         "stalled": "!", "failed": "x", "done": "+", "cancelled": "-"}
+         "stalled": "!", "failed": "x", "done": "+", "cancelled": "-", "idle": "_", "lost": "X", "dead": "X",
+         "stopped": "-", "unknown": "?", "never": "-", "up": "*", "starting": "~", "child": " "}
 STYLE = {"running": "good", "checking": "info", "queued": "", "underway": "info", "waiting": "dim", "review": "bad",
-         "held": "bad", "stalled": "bad", "failed": "bad", "done": "dim", "cancelled": "dim"}
+         "held": "bad", "stalled": "bad", "failed": "bad", "done": "dim", "cancelled": "dim", "idle": "dim",
+         "lost": "bad", "dead": "bad", "stopped": "dim", "unknown": "dim", "never": "dim", "up": "good",
+         "starting": "info", "child": "dim"}
 # 256 colors are fixed palette numbers (16 to 255), which themes rarely change: (text, background)
 PALETTE = {"bad": (203, -1), "good": (114, -1), "warn": (214, -1), "info": (117, -1), "title": (231, 24),
            "rule": (246, -1), "head": (117, -1), "dim": (248, -1), "name": (255, -1), "epic": (110, -1)}
@@ -115,21 +119,20 @@ def meter(spent, budget, size, fancy):
 def spans(style, text):
     """Split a line into (style, text) pieces where parts of it have their own color.
 
-    `job:state:state column:name column:why length:epic length:why style` is a row of the table: symbol and state
-    in the state's color, the numbers quiet, the name bright, its epic and [why] set apart."""
+    `job:state:state column:name column:why length:epic length:why style[:now column]` is a row of the table: symbol
+    and state in the state's color, the numbers quiet, the name bright, its epic and [why] set apart. From the now
+    column on, the line is the NOW text."""
     kind, *part = style.split(":")
     if kind == "job":
         state, col, name, why, epic = part[0], *map(int, part[1:5])
-        cuts = [(0, 3, STYLE[state]), (3, col, "dim"), (col, col + 9, STYLE[state]), (col + 9, name, "dim"),
-                (name, name + why, part[5]), (name + why, name + why + epic, "epic"), (name + why + epic, None, "name")]
-    elif style in ("counts", "chips"):
+        now = int(part[6]) if len(part) > 6 else None
+        cuts = [(0, 3, STYLE[state]), (3, col, "dim"), (col, col + 11, STYLE[state]), (col + 11, name, "dim"),
+                (name, name + why, part[5]), (name + why, name + why + epic, "epic"),
+                (name + why + epic, now, "name")] + ([(now, None, "info")] if now else [])
+    elif style == "counts":
         out = []
         for piece in re.split(r"(\s{2,})", text):
-            if style == "counts":
-                look = STYLE.get(next((s for s in STYLE if f" {s} " in f" {piece} "), ""), "")
-            else:
-                look = ("bad" if piece.endswith(" lost]") else "good" if re.search(r" #\d+\]$", piece)
-                        else "dim" if piece.endswith(" idle]") else "")
+            look = STYLE.get(next((s for s in STYLE if f" {s} " in f" {piece} "), ""), "")
             out.append((look, piece))
         return out
     else:
@@ -141,7 +144,7 @@ def styles(curses) -> dict:
     """Curses attributes by style name: 256 colors if there are, else 8, else bold and dim only."""
     base = {"": 0, "bad": curses.A_BOLD, "good": 0, "warn": curses.A_BOLD, "info": 0, "dim": curses.A_DIM,
             "title": curses.A_REVERSE | curses.A_BOLD, "head": curses.A_BOLD | curses.A_UNDERLINE,
-            "rule": curses.A_DIM, "counts": 0, "chips": 0, "name": 0, "epic": 0}
+            "rule": curses.A_DIM, "counts": 0, "name": 0, "epic": 0}
     if not curses.has_colors():
         return base
     curses.use_default_colors()

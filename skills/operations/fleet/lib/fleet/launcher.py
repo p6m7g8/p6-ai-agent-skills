@@ -78,6 +78,18 @@ def announce(realm, name, out=None):
         pass
 
 
+def mark_lock(hold, text):
+    """Write the pid of a helper that holds this lock file (or `stopped` for a clean end), for `fleet top`.
+
+    Call it only while holding the lock. Display only: it never raises."""
+    try:
+        hold.truncate(0)
+        hold.write(text + "\n")
+        hold.flush()
+    except (OSError, ValueError):
+        pass
+
+
 def role_of(name) -> str:
     return name.split(".")[-1].rstrip("0123456789")
 

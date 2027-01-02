@@ -10,7 +10,7 @@ import socketserver
 import threading
 import time
 
-from . import handover, intake, ledger
+from . import handover, intake, launcher, ledger
 from .gate import Gate, Refused, check_requests
 from .ledger import ENDED
 
@@ -572,6 +572,7 @@ def serve(realm):
         fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise Refused(f"a broker for {realm.name} is already running") from None
+    launcher.mark_lock(hold, str(os.getpid()))
     with Server(realm.socket, broker) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         while True:
@@ -580,4 +581,5 @@ def serve(realm):
             broker.budget_check()
             if broker.stop.wait(10):
                 time.sleep(0.2)  # let the answer to `quit` go out
+                launcher.mark_lock(hold, "stopped")
                 return

@@ -26,12 +26,23 @@ the day budget is spent). The broker, the scheduler, and the ledger still see `q
 
 A job whose needed job fails stays `queued` and says what blocks it. `fleet retry` on the failed job frees both.
 Cancelling a job also cancels the queued jobs that need it.
-`fleet top` shows why each job that is not ready waits, using the same rule the broker uses to hand out
-work. It lists a worker that died on its own in red as `lost`, but not one closed by `fleet down` (no window
-left, no running job). Long
-names and the workers row wrap, never cut. `done` and `cancelled` jobs go under RECENT, and so does a `failed` job
-once its goal has ended, or a day after it finished when it has no goal; `review` and `held` stay at the top.
-RECENT takes the lines the window has left, and the help bar is on its last line.
+`fleet top` shows why each queued job waits, using the same rule the broker uses to hand out work. It has one row for
+each window (also an idle one) and one for each helper (broker, scaler, github-writer, slack, inbox, reader), for the
+helpers this realm's config calls for. A window whose worker died, or that holds a job and is dead, is red as `lost`;
+one opened in the last minute that has not said hello is `starting`. A worker closed by `fleet down` has no row.
+A running job is shown on its window's row only. Jobs with no window (queued, checking, held, review, a stalled one
+with no row, a failed one) are listed under JOBS with the reason they wait. A failed job leaves the screen 10 seconds
+after it failed, decided when the screen is drawn; `review` and `held` stay. `fleet status` (and the Slack
+`status`) prints the same view with every failed job, plus the finished jobs, and is the only one main reads.
+Live content fills the window and the help bar is on its last line. Long names wrap, never cut.
+
+A helper writes its pid into its own `NAME.lock` after it holds the lock, and `stopped` on a clean end (the broker does
+the same in `serve`). A copy that loses the lock does not touch the file. Top reads the file and asks whether the pid
+lives; it never takes the lock, as a helper that starts at that moment would see it held and exit. Empty file: a helper
+from before this change, shown as `unknown` until it is restarted. No file: `not started` (a login may be missing).
+A pid and no `stopped`, and the process gone: `dead`, in red. Not covered: a helper ended by SIGTERM (or any kill) is
+shown `dead`, as it cannot write `stopped`; a pid reused by another program shows as running; the window's
+"opened a moment ago" grace uses the time windows.json last changed.
 
 A run that never reports its cost counts as its full job budget, so lost runs cannot slip past the day budget.
 

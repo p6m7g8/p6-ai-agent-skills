@@ -1,4 +1,5 @@
-"""`fleet top`: an htop-style view of one realm. Reads the ledger and windows.json only, so it costs no tokens."""
+"""`fleet top`: an htop-style view of one realm. Reads the ledger, windows.json and lock files only, so it costs no
+tokens."""
 import curses
 import os
 import time
@@ -8,10 +9,19 @@ from .broker import KINDS
 from .launcher import Windows
 
 STALL = 60
-DAY = 86400
+FAIL_SHOW = 10  # seconds a failed job stays on the screen
+GRACE = 60  # seconds a window may take to say hello; the same as the scaler's
 ORDER = {"held": 0, "review": 0, "stalled": 1, "running": 2, "checking": 3, "queued": 4, "underway": 5, "waiting": 6,
          "failed": 7, "done": 8, "cancelled": 9}
-HELP = "r refresh   s sort   a all recent   up/down select   Enter go to window   q quit"
+HELP = "r refresh   s sort   up/down select   Enter go to window   q quit"
+HELPERS = ("broker", "scaler", "github-writer", "slack", "inbox", "reader")
+LIVE = ("held", "queued", "running", "checking", "review")
+KIND_ORDER = {"top": 0, "dispatcher": 1, "worker": 2, "checker": 3}
+SHOWN = {"never": "not started", "up": "running"}  # a state word the screen says another way
+TROUBLE = ("lost", "dead", "stalled")
+NOTES = {"dead": "ended without a clean stop; see its log", "unknown": "started before this version; restart it"}
+STATE_W = 11
+NAME_W = 13
 
 
 def alive(pid) -> bool:
@@ -21,6 +31,8 @@ def alive(pid) -> bool:
         return False
     except PermissionError:
         pass
+    except (OverflowError, ValueError, TypeError):
+        return False
     return True
 
 
@@ -39,29 +51,39 @@ def windows_of(realm) -> set:
         return set()
 
 
-def is_recent(db, job, now) -> bool:
-    """A failed job is done with once the top job above it (a check's parent is a work job, whose parent is the goal)
-    has ended. One with no parent stays a day after it finished, so a person sees it."""
-    seen, row = {job["id"]}, job
-    while row["parent"] is not None and row["parent"] not in seen:
-        seen.add(row["parent"])
-        up = db.execute("SELECT id, parent, state FROM jobs WHERE id = ?", (row["parent"],)).fetchone()
-        if up is None:
-            break
-        row = up
-    if row is job:
-        return now - (job["finished"] or job["created"]) > DAY
-    return row["state"] in ledger.ENDED
+def wanted(realm) -> list:
+    """The helpers this realm's config calls for: the same conditions as `up`, without asking for any login."""
+    on = {"github-writer": bool(realm.github), "slack": bool(realm.slack_user), "inbox": bool(realm.inputs),
+          "reader": bool(realm.lookups)}
+    return [name for name in HELPERS if on.get(name, True)]
+
+
+def helper_state(realm, name, is_alive=alive) -> str:
+    """never, up, dead, stopped or unknown, from the pid the helper wrote in its lock file.
+
+    Taking the lock here to test it could make a helper that starts at that moment think another copy runs."""
+    try:
+        with open(realm.state / f"{name}.lock", encoding="utf-8", errors="replace") as lock:
+            text = lock.read(64).strip()
+    except OSError:
+        return "never"
+    if text == "stopped":
+        return "stopped"
+    if text.isascii() and text.isdigit() and int(text) > 0:
+        return "up" if is_alive(int(text)) else "dead"
+    return "unknown"  # an empty file: a helper from before this was written
 
 
 def snapshot(realm, now=None, is_alive=alive) -> dict:
-    """The ledger as the view needs it. A failed job is `recent` once its goal has ended, or a day after it finished
-    when it has no goal. A dead worker stays listed, as `lost`, only if its window is still open or it holds a job."""
+    """The ledger as the view needs it, with one row for each window and each helper. A dead worker stays listed, as
+    `lost`, only if its window is still open or it holds a job."""
     now = now or time.time()
     db = ledger.read_only(realm.db)
     try:
-        jobs = [dict(r) for r in db.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 200")]
-        events = [dict(r) for r in db.execute("SELECT * FROM events ORDER BY ts DESC LIMIT 5")]
+        marks = ",".join("?" * len(LIVE))
+        jobs = [dict(r) for r in db.execute(
+            f"SELECT * FROM jobs WHERE state IN ({marks}) OR id > (SELECT COALESCE(MAX(id), 0) - 200 FROM jobs)"
+            " ORDER BY id DESC", LIVE)]
         open_writes = "SELECT * FROM writes WHERE state IN ('asked', 'unsure') ORDER BY id"
         writes = [dict(r) for r in db.execute(open_writes)]
         workers = [dict(r) for r in db.execute("SELECT * FROM workers ORDER BY name")]
@@ -70,8 +92,6 @@ def snapshot(realm, now=None, is_alive=alive) -> dict:
         for job in jobs:
             job["why"] = ledger.waiting_for(db, job, realm.day_budget_usd) if job["state"] == "queued" else ""
             job["state"] = ledger.shown_state(db, job, job["why"])
-            if job["state"] == "failed":
-                job["recent"] = is_recent(db, job, now)
     finally:
         db.close()
     up = {w["name"]: is_alive(w["pid"]) for w in workers}
@@ -80,63 +100,96 @@ def snapshot(realm, now=None, is_alive=alive) -> dict:
         silent = now - (job["beat"] or now) > STALL
         if job["state"] == "running" and (dead or silent):
             job["state"] = "stalled"
-    busy = {j["worker"]: j["id"] for j in jobs if j["state"] == "running"}
+    busy = {j["worker"]: j for j in jobs if j["state"] in ("running", "stalled")}
     opened = windows_of(realm)
     for worker in workers:
         name = worker["name"]
-        worker["state"] = "lost" if not up[name] else f"#{busy[name]}" if name in busy else "idle"
+        worker["state"] = "lost" if not up[name] else f"#{busy[name]['id']}" if name in busy else "idle"
     roles = {(w["epic"], w["role"]) for w in workers if w["state"] != "lost"}
     workers = [w for w in workers if w["state"] != "lost" or w["name"] in opened or w["name"] in holders]
     for job in jobs:
         if job["state"] == "queued" and not job["why"] and (job["epic"], KINDS[job["kind"]]) not in roles:
             job["why"] = f"no {KINDS[job['kind']]} running"
-    return {"now": now, "jobs": jobs, "events": events, "workers": workers, "spent": spent, "done": done,
-            "writes": writes}
+    helpers = [{"name": n, "state": helper_state(realm, n, is_alive)} for n in wanted(realm)]
+    return {"now": now, "jobs": jobs, "workers": workers, "spent": spent, "done": done, "writes": writes,
+            "rows": window_rows(realm, opened, workers, busy, now), "helpers": helpers}
 
 
-def finished(job) -> bool:
-    return job["state"] in ("done", "cancelled") or bool(job.get("recent"))
+def window_rows(realm, opened, workers, busy, now) -> list:
+    """One row for each window, and for each live worker that has none. `job` is the one it is running."""
+    try:
+        young = now - (realm.state / "windows.json").stat().st_mtime < GRACE
+    except OSError:
+        young = False
+    have = {w["name"]: w for w in workers}
+    rows = []
+    for name in sorted({*opened, *have}, key=lambda n: (KIND_ORDER.get(launcher.role_of(n), 9), n)):
+        worker, job = have.get(name), busy.get(name)
+        if name == "top":
+            state = "up"
+        elif worker is None:
+            state = "starting" if young else "lost"  # a window with no worker has not said hello, or has died
+        elif worker["state"] == "lost":
+            state = "lost"
+        else:
+            state = job["state"] if job else "idle"
+        rows.append({"name": name, "worker": name, "state": state, "job": job, "title": job["title"] if job else "",
+                     "id": job["id"] if job else None})
+    return rows
+
+
+def gone(job, now) -> bool:
+    """A failed job leaves the screen FAIL_SHOW seconds after it failed. Decided at draw time."""
+    return job["state"] == "failed" and now - (job["finished"] or job["created"]) > FAIL_SHOW
 
 
 def rank(jobs, by="need"):
-    """Jobs that need a person come first. Finished jobs are not listed here; they go under RECENT."""
-    shown = [j for j in jobs if not finished(j)]
     keys = {"need": lambda j: (ORDER[j["state"]], j["id"]), "cost": lambda j: -j["cost"], "new": lambda j: -j["id"]}
-    return sorted(shown, key=keys[by])
+    return sorted(jobs, key=keys[by])
 
 
-def render(realm, snap, width, by="need", everything=False, fancy=False, tick=0, height=None):
+def order_rows(rows, by):
+    """Windows keep their order (top, dispatchers, workers, checkers); sorting moves trouble or big spenders up."""
+    if by == "cost":
+        return sorted(rows, key=lambda r: -(r["job"] or {}).get("cost", 0))
+    if by == "new":
+        return sorted(rows, key=lambda r: -(r["id"] or 0))
+    return sorted(rows, key=lambda r: r["state"] not in TROUBLE)
+
+
+def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, status=False):
     """Returns (style, text) lines, the rows you can select and the line the first table row is on.
 
-    A row is (job, first line, end line, in the table). Text is wrapped to the width, never cut, unless the window is
-    very narrow. Plain by default: ASCII and no animation. The screen asks for fancy. Finished jobs are listed under
-    RECENT: all of them if everything is set, else 5, or as many as fill the height. With a height the help line is
-    on the last line."""
+    A row is (row, first line, end line, can go to its window). Text is wrapped to the width, never cut, unless the
+    window is very narrow. Plain by default: ASCII and no animation. The screen asks for fancy. With a height the
+    help line is on the last line. `status` is for a printout that a model or a chat may read: it shows every failed
+    job, lists finished jobs, and leaves out text that came from a running Claude."""
     sym = look.FANCY if fancy else look.PLAIN
     now, clean, fit, size = snap["now"], look.clean, look.fit, width - 1
 
     def mark(state):
         return look.SPIN[tick % len(look.SPIN)] if fancy and state == "running" else sym[state]
 
-    lines, jobs = [], rank(snap["jobs"], by)
+    lines = []
 
     def add(style, text, indent="    ", rest=None):
         lines.extend((style if n == 0 else rest or style, part) for n, part in enumerate(look.wrap(text, size, indent)))
 
+    rows = order_rows(snap["rows"], by)
+    on_window = {r["job"]["id"] for r in rows if r["job"]}
+    jobs = [j for j in rank(snap["jobs"], by) if j["id"] not in on_window and not (
+        j["state"] in ("done", "cancelled") or not status and gone(j, now))]
     count = {}
-    for job in snap["jobs"]:
-        if job in jobs or job["state"] in ("done", "cancelled"):
-            count[job["state"]] = count.get(job["state"], 0) + 1
+    for job in [r["job"] for r in rows if r["job"]] + jobs:
+        count[job["state"]] = count.get(job["state"], 0) + 1
     stamp = time.strftime("%a %b %-d %-I:%M:%S %p %Z", time.localtime(now))
     done, budget = snap["done"], realm.day_budget_usd
     each = f"${snap['spent'] / done:.2f} per job finished today" if done else "nothing finished today"
     bar, pct, level = look.meter(snap["spent"], budget, 16, fancy)
-    chips = [f"[{w['name']} {w['state']}]" for w in snap["workers"]] or ["none"]
     lines.append(("title", f" {'◆ ' if fancy else ''}fleet top   {realm.name.upper()}   {stamp}   sort: {by}"))
     lines.extend(("counts", t) for t in look.pack(
-        " Jobs     ", [f"{mark(s)} {s} {count[s]}" for s in ORDER if s in count], size))
+        " Jobs     ", [f"{mark(s)} {s} {count[s]}" for s in ORDER if s in count] or ["none"], size))
     add(level, f" Spend    {bar} {pct}  ${snap['spent']:.2f} of ${budget:.2f} today   {each}", " " * 10)
-    lines.extend(("chips", t) for t in look.pack(" Workers  ", chips, size))
     if snap["writes"]:
         lines.append(("bad", look.rule("NEEDS YOUR DECISION", width, fancy)))
     for write in snap["writes"]:
@@ -144,56 +197,58 @@ def render(realm, snap, width, by="need", everything=False, fancy=False, tick=0,
         add("bad", f" {'▶' if fancy else '>'} D{write['id']} {write['action']} for #{write['job']} {need}"
                    f"   fleet decide {realm.name} {write['id']}")
     if fancy:
-        lines.append(("rule", look.rule("JOBS", width, fancy)))
-    wide = width >= 80
-    role, tries, worker = (f"{'ROLE':<10} ", f" {'TRY':>3}", f"{'WORKER':<12} ") if wide else ("", "", "")
-    lines.append(("head" if fancy else "title",
-                  f" S {'ID':>4} {role}{'STATE':<9} {'FOR':>7}{tries} {'COST':>6}  {worker}JOB"))
-    first, rows = len(lines), []
+        lines.append(("rule", look.rule("WINDOWS", width, fancy)))
+    wide, eta = width >= 100, width >= 80
+    tries = f" {'TRY':>3}" if wide else ""
+    cols = f" S {'ID':>4} {'STATE':<{STATE_W}} {'FOR':>7}{tries} {'COST':>6}  " + f"{'ETA':<7}" * eta
+    lines.append(("head" if fancy else "title", f"{cols}{'WORKER':<{NAME_W}} JOB"))
+    first, items = len(lines), []
+
+    def entry(state, name, job=None, note="", since=None, select=None):
+        """One table row: its state word, its name, and what it holds. A job may also come without a window."""
+        job = job or {}
+        why = f"[{clean(job['why'])}] " if job.get("why") else ""
+        epic = f"{clean(job['epic'])}: " if job.get("epic") else ""
+        bad = "bad" if why.startswith(("[blocked", "[day", "[no")) else "dim"
+        ident = f"{job['id']:>4}" if job else " " * 4
+        cost = f"{job['cost']:>6.2f}" if job else " " * 6
+        since = f"{span(now - since):>7}" if since else " " * 7
+        attempt = f" {job['attempt']:>3}" if wide and job else " " * 4 * wide
+        head = f" {mark(state)} {ident} "
+        prefix = (f"{head}{SHOWN.get(state, state):<{STATE_W}} {since}{attempt} {cost}  "
+                  + " " * 7 * eta + f"{fit(clean(name), NAME_W)} ")
+        text = f"{why}{epic}{clean(job['title']) if job else note}"
+        style = f"job:{state}:{len(head)}:{len(prefix)}:{len(why)}:{len(epic)}:{bad}"
+        start = len(lines)
+        add(style, prefix + text, " " * look.width(prefix), "name")
+        if select is not None:
+            items.append((select, start, len(lines), True))
+
+    for row in rows:
+        job = row["job"]
+        since = job["started"] if job and row["state"] in ("running", "stalled") else None
+        entry(row["state"], row["name"], job, since=since, select=row)
+    for helper in snap["helpers"]:
+        entry(helper["state"], helper["name"], note=NOTES.get(helper["state"], ""))
+    if jobs:
+        lines.append(("rule" if fancy else "title", look.rule("JOBS", width, fancy)))
     for job in jobs:
         since = job["started"] if job["state"] in ("running", "stalled") else job["finished"] or job["created"]
-        why = f"[{clean(job['why'])}] " if job.get("why") else ""
-        epic = f"{clean(job['epic'])}: " if job["epic"] else ""
-        bad = "bad" if why.startswith(("[blocked", "[day", "[no")) else "dim"
-        cols = (f"{KINDS[job['kind']]:<10} ", f" {job['attempt']:>3}", f"{fit(clean(job['worker']), 12)} ")
-        role, tries, worker = cols if wide else ("", "", "")
-        head = f" {mark(job['state'])} {job['id']:>4} {role}"
-        prefix = (f"{head}{job['state']:<9} {span(now - since):>7}{tries} {job['cost']:>6.2f}  {worker}")
-        style = f"job:{job['state']}:{len(head)}:{len(prefix)}:{len(why)}:{len(epic)}:{bad}"
-        start = len(lines)
-        add(style, f"{prefix}{why}{epic}{clean(job['title'])}", " " * look.width(prefix), "name")
-        rows.append((job, start, len(lines), True))
-    done_rows = sorted((j for j in snap["jobs"] if finished(j)), key=lambda j: -(j["finished"] or j["created"]))
-    events = []
-    for event in snap["events"]:
-        when = time.strftime("%-I:%M:%S %p", time.localtime(event["ts"]))
-        text = f" {'⋯' if fancy else ':'}{when:>11}  #{event['job'] or '-'} {clean(event['text'])}"
-        events.extend(("info" if fancy else "", t) for t in look.wrap(text, size, " " * 16))
-    recent = []
-    for job in done_rows:
-        text = (f" {sym[job['state']]} {job['id']:>4} {job['state']:<9} "
-                f"{look.ago(now - (job['finished'] or job['created'])):>8} ${job['cost']:>6.2f}  {clean(job['title'])}")
-        recent.append([("dim", t) for t in look.wrap(text, size, " " * 36)])
-    if everything:
-        shown = len(recent)
-    elif height is None:
-        shown = 5
-    else:
-        room, shown = height - len(lines) - 1 - len(events) - 1, 0
-        while shown < len(recent) and (shown < 3 or sum(map(len, recent[: shown + 1])) <= room):
-            shown += 1
-    shown = min(shown, len(recent))
-    more = f"{shown} of {len(done_rows)}" if shown < len(done_rows) else f"{len(done_rows)}"
-    lines.append(("rule" if fancy else "title", look.rule(f"RECENT  {more} finished" if done_rows else "RECENT", width,
-                                                           fancy)))
-    for job, text in zip(done_rows[:shown], recent):
-        rows.append((job, len(lines), len(lines) + len(text), False))
-        lines.extend(text)
-    lines.extend(events)
+        entry(job["state"], job["worker"], job, since=since, select=job)
+    if status:
+        over = sorted((j for j in snap["jobs"] if j["state"] in ("done", "cancelled")),
+                      key=lambda j: -(j["finished"] or j["created"]))
+        lines.append(("rule" if fancy else "title", look.rule(f"FINISHED  {len(over)}" if over else "FINISHED", width,
+                                                              fancy)))
+        for job in over:
+            text = (f" {sym[job['state']]} {job['id']:>4} {job['state']:<9} "
+                    f"{look.ago(now - (job['finished'] or job['created'])):>8} ${job['cost']:>6.2f}  "
+                    f"{clean(job['title'])}")
+            lines.extend(("dim", t) for t in look.wrap(text, size, " " * 36))
     if height is not None:
         lines.extend([("", "")] * (height - len(lines) - 1))
     lines.append(("title", " " + HELP))
-    return [(style, fit(clean(text), size).rstrip()) for style, text in lines], rows, first
+    return [(style, fit(clean(text), size).rstrip()) for style, text in lines], items, first
 
 
 def scroll(lines, first, item, height):
@@ -232,13 +287,13 @@ def _screen(screen, realm, windows, every):
     except curses.error:
         pass
     attrs, fancy = look.styles(curses), look.can_unicode()
-    sorts, by, everything, at, snap, taken, tick = ["need", "cost", "new"], "need", False, 0, None, 0, 0
+    sorts, by, at, snap, taken, tick = ["need", "cost", "new"], "need", 0, None, 0, 0
     screen.timeout(250)
     while True:
         height, width = screen.getmaxyx()
         if snap is None or time.time() - taken >= every:
             snap, taken = snapshot(realm), time.time()
-        lines, items, first = render(realm, dict(snap, now=time.time()), width, by, everything, fancy, tick, height)
+        lines, items, first = render(realm, dict(snap, now=time.time()), width, by, fancy, tick, height)
         at = max(0, min(at, len(items) - 1)) if items else -1
         lines, rows = scroll(lines, first, items[at][1:3] if items else None, height)
         screen.erase()
@@ -258,8 +313,6 @@ def _screen(screen, realm, windows, every):
             taken = 0
         elif key == ord("s"):
             by = sorts[(sorts.index(by) + 1) % len(sorts)]
-        elif key == ord("a"):
-            everything = not everything
         elif key == curses.KEY_DOWN:
             at += 1
         elif key == curses.KEY_UP:

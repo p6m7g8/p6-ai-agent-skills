@@ -2,6 +2,7 @@
 import argparse
 import contextlib
 import fcntl
+import os
 import re
 import shutil
 import subprocess
@@ -85,8 +86,13 @@ def only_one(loop):
             try:
                 fcntl.flock(hold, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                return
-            loop(realm)
+                return  # a copy that lost the lock must not touch the file
+            launcher.mark_lock(hold, str(os.getpid()))
+            try:
+                loop(realm)
+            except KeyboardInterrupt:
+                pass
+            launcher.mark_lock(hold, "stopped")  # not reached if the loop fails: the pid stays, and top says dead
     return run
 
 
@@ -252,7 +258,7 @@ def clear(realm, args):
 
 
 def status(realm, args):
-    for _, line in top.render(realm, top.snapshot(realm), 120, everything=True)[0][:-1]:
+    for _, line in top.render(realm, top.snapshot(realm), 120, status=True)[0][:-1]:
         print(line.rstrip())
 
 
