@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import board, broker, change, handover, launcher, sandbox, secret
+from . import activity, board, broker, change, handover, launcher, sandbox, secret
 from .handover import clean, quiet_git
 
 ROLES = Path(__file__).resolve().parents[2] / "roles"
@@ -253,6 +253,7 @@ def run_claude(realm, job, box, ask, token):
 
         timer = threading.Timer(JOB_LIMIT, stop)
         timer.start()
+        doing = activity.Tracker(box.with_suffix(box.suffix + ".now"), job["id"], job["attempt"])
         try:
             change.beside(box, "run").write_text(str(proc.pid))  # the box was whole, and a run began
             with beating(ask, job, stop):
@@ -261,6 +262,7 @@ def run_claude(realm, job, box, ask, token):
                 final = {}
                 feed = board.Thinking() if job["kind"] == "plan" else show
                 for line in proc.stdout:
+                    doing.feed(line)  # for fleet top only; it never raises
                     final = feed(line) or final
                 proc.stdout.close()
                 proc.wait()
@@ -269,6 +271,7 @@ def run_claude(realm, job, box, ask, token):
         finally:
             timer.cancel()
             stop()
+            doing.close()
     # No cost reported, as when Claude is killed: count the most it could have spent.
     cost, session = final.get("total_cost_usd", realm.job_budget_usd), final.get("session_id", "")
     if not final or final.get("is_error") or proc.returncode:

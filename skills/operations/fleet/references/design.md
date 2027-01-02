@@ -44,6 +44,17 @@ A pid and no `stopped`, and the process gone: `dead`, in red. Not covered: a hel
 shown `dead`, as it cannot write `stopped`; a pid reused by another program shows as running; the window's
 "opened a moment ago" grace uses the time windows.json last changed.
 
+A NOW column sits right of JOB: the tool a running Claude is using (name and a short hint of its input), else its
+latest words, cut to one line. It is dropped before JOB when the window is narrow. Subagents and background tasks
+that the Claude started and that still run appear right under its row as `|_ ` rows (the same ASCII in both modes)
+and go when they end, and all go when the run ends. `activity.py` makes this: the runner feeds it each line of Claude's
+stream-json output, and it writes `jobs/ID.ATTEMPT.now` (mode 0600, replaced atomically, at most once a second, with
+a timer so the last state is not lost, removed when the run ends; `prune` would also remove it). It never raises into
+the runner. The text comes from a model or from outside, so it is cleaned (controls, escapes, newlines, bidirectional
+marks), cut to a bound when written, and cleaned again when top reads it; a file of the wrong shape, too large,
+half written, or of another attempt shows nothing. It is shown by `fleet top` only: never in `fleet status`, the Slack
+`status`, an alert, an event, the ledger, a log, or any model's context.
+
 A run that never reports its cost counts as its full job budget, so lost runs cannot slip past the day budget.
 
 A runner that is silent for 120 seconds loses its job. Its late answer is refused.

@@ -1,0 +1,234 @@
+"""The NOW column and the nested rows of `fleet top`, and the activity file behind them."""
+import json
+import os
+import stat
+import time
+from unittest import mock
+
+from .helpers import RealmCase
+
+from fleet import activity, broker, look, top
+
+
+def ev(kind, *parts, inside=None, **more):
+    return json.dumps({"type": kind, "message": {"content": list(parts)}, "parent_tool_use_id": inside, **more})
+
+
+def use(ident, name, **params):
+    return {"type": "tool_use", "id": ident, "name": name, "input": params}
+
+
+def done(ident):
+    return {"type": "tool_result", "tool_use_id": ident, "content": "ok"}
+
+
+def task(sub, task_id, use_id=None, **more):
+    return json.dumps({"type": "system", "subtype": sub, "task_id": task_id, "tool_use_id": use_id, **more})
+
+
+class TrackerTest(RealmCase):
+    def setUp(self):
+        super().setUp()
+        self.path = self.tmp / "7.1.now"
+        self.now = [1000.0]
+        self.t = activity.Tracker(self.path, 7, 1, clock=lambda: self.now[0])
+        self.addCleanup(self.t.close)
+
+    def feed(self, *lines):
+        for line in lines:
+            self.t.feed(line)
+
+    def state(self):
+        return self.t.state()
+
+    def test_the_current_tool_then_the_latest_words(self):
+        self.feed(ev("assistant", use("a", "Bash", command="ls -la")))
+        self.assertEqual(self.state()["now"], "Bash ls -la")
+        self.feed(ev("user", done("a")))
+        self.feed(ev("assistant", {"type": "text", "text": "Now I\nwill write\x1b[31m it"}))
+        self.assertEqual(self.state()["now"], "Now I will write [31m it")
+        self.feed(ev("assistant", {"type": "thinking", "thinking": "hmm"}))
+        self.assertEqual(self.state()["now"], "hmm")
+        self.feed(json.dumps({"type": "result"}))
+
+    def test_a_foreground_subagent_ends_at_its_result_and_a_background_one_does_not(self):
+        self.feed(ev("assistant", use("f", "Agent", description="look around"),
+                     use("b", "Agent", description="long scan", run_in_background=True)))
+        self.assertEqual([t["text"] for t in self.state()["tasks"]], ["look around", "long scan"])
+        self.feed(ev("assistant", use("x", "Grep", pattern="foo"), inside="f"))
+        self.assertEqual(self.state()["tasks"][0]["now"], "Grep foo")
+        self.feed(ev("user", done("f")), ev("user", done("b")))
+        self.assertEqual([t["text"] for t in self.state()["tasks"]], ["long scan"])
+        self.feed(task("task_started", "t1", "b", description="long scan"))  # the same task, a second name
+        self.feed(task("task_progress", "t1", "b", last_tool_name="Read"))
+        self.assertEqual(self.state()["tasks"], [{"text": "long scan", "now": "Read"}])
+        self.feed(task("task_updated", "t1", patch={"status": "running"}))
+        self.assertEqual(len(self.state()["tasks"]), 1)
+        self.feed(task("task_updated", "t1", patch={"status": "completed"}))
+        self.assertEqual(self.state()["tasks"], [])
+
+    def test_a_background_shell_and_a_task_known_by_task_id_only(self):
+        self.feed(ev("assistant", use("s", "Bash", command="sleep 99", run_in_background=True)))
+        self.feed(ev("user", done("s")))
+        self.assertEqual(len(self.state()["tasks"]), 1)
+        self.feed(task("task_started", "t9", None, description="from elsewhere"))
+        self.assertEqual(len(self.state()["tasks"]), 2)
+        self.feed(task("task_notification", "t9", None, status="completed"))
+        self.feed(task("task_notification", "zzz", None, status="completed"))  # unknown: no change
+        self.assertEqual([t["text"] for t in self.state()["tasks"]], ["sleep 99"])
+        self.feed(task("task_notification", "q", "s", status="killed"))
+        self.assertEqual(self.state()["tasks"], [])
+
+    def test_all_children_go_when_the_run_ends_and_their_number_is_bounded(self):
+        self.feed(ev("assistant", *[use(f"i{n}", "Agent", description="x" * 500) for n in range(20)]))
+        tasks = self.state()["tasks"]
+        self.assertEqual(len(tasks), activity.MAX_TASKS)
+        self.assertLessEqual(len(tasks[0]["text"]), activity.TASK_LEN)
+        self.feed(json.dumps({"type": "result", "result": "x"}))
+        self.assertEqual(self.state()["tasks"], [])
+
+    def test_odd_lines_change_nothing_and_never_raise(self):
+        for line in ("", "not json", "[]", "null", "5", '{"type": 5}', '{"type": "assistant", "message": 3}',
+                     ev("assistant", "text", 4, None, {"type": "tool_use"}, {"type": "tool_use", "id": 5, "name": 6}),
+                     '{"type": "system", "subtype": "task_started", "task_id": {}}',
+                     '{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": []}]}}',
+                     '{"type": "system", "subtype": "task_updated", "task_id": "a", "patch": 7}'):
+            self.feed(line)
+        self.assertEqual(self.state()["tasks"], [])
+        self.assertEqual(self.state()["now"], "")
+
+    def test_the_file_is_private_bounded_replaced_and_removed(self):
+        self.feed(ev("assistant", use("a", "Bash", command="x" * 5000)))
+        self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
+        data = json.loads(self.path.read_text())
+        self.assertLessEqual(len(data["now"]), activity.NOW_LEN)
+        self.assertEqual({p.name for p in self.tmp.iterdir() if "now" in p.name}, {"7.1.now"})
+        self.feed(ev("assistant", use("b", "Read", file_path="/a")))  # inside the same second: held back
+        self.assertEqual(json.loads(self.path.read_text())["now"][:4], "Bash")
+        self.now[0] += 2
+        self.feed(ev("assistant", use("c", "Read", file_path="/b")))
+        self.assertEqual(json.loads(self.path.read_text())["now"], "Read /b")
+        self.t.close()
+        self.assertFalse(self.path.exists())
+        self.feed(ev("assistant", use("d", "Read", file_path="/c")))
+        self.assertFalse(self.path.exists())
+
+    def test_a_held_back_state_is_written_by_the_timer(self):
+        self.feed(ev("assistant", use("a", "Read", file_path="/1")))
+        self.feed(ev("assistant", use("b", "Read", file_path="/2")))
+        self.assertIsNotNone(self.t.timer)
+        self.t.timer.cancel()
+        self.t.later()
+        self.assertEqual(json.loads(self.path.read_text())["now"], "Read /2")
+
+    def test_a_failing_write_does_not_reach_the_runner(self):
+        with mock.patch.object(activity.Tracker, "write", side_effect=OSError("disk full")):
+            self.feed(ev("assistant", use("a", "Bash", command="ls")))
+            self.t.close()
+        bad = activity.Tracker(self.tmp / "no/such/dir/1.1.now")
+        bad.feed(ev("assistant", use("a", "Bash", command="ls")))
+        bad.close()
+
+    def test_reading_cleans_again_and_rejects_bad_files(self):
+        def put(text, name="r.now"):
+            (self.tmp / name).write_bytes(text if isinstance(text, bytes) else text.encode())
+            return self.tmp / name
+
+        ok = {"ts": 1000, "attempt": 1, "now": "a\x1b[2J\u202eb\nc" + "z" * 999,
+              "tasks": [{"text": "t\x00", "now": 5}, "junk", {"text": "y" * 999}] + [{}] * 20}
+        got = activity.read(put(json.dumps(ok)), 1001, 1)
+        self.assertNotIn("\x1b", got["now"] + "".join(t["text"] for t in got["tasks"]))
+        self.assertNotIn("\u202e", got["now"])
+        self.assertLessEqual(len(got["now"]), activity.NOW_LEN)
+        self.assertEqual(len(got["tasks"]), activity.MAX_TASKS - 1)
+        self.assertEqual(got["tasks"][0], {"text": "t", "now": ""})
+        self.assertEqual(activity.read(put(json.dumps(ok)), 1001, 2), {})  # an earlier attempt
+        self.assertEqual(activity.read(put(json.dumps({**ok, "ts": -5000})), 1001, 1), {})  # old
+        self.assertEqual(activity.read(put(json.dumps({**ok, "ts": 9999999})), 1001, 1), {})  # from the future
+        for bad in ('{"ts": 1000, "att', b"\xff\xfe", "[]", '{"ts": "x"}', "null", "x" * 50000,
+                    json.dumps({"ts": 1000, "attempt": 1, "now": ["a"], "tasks": {"a": 1}})):
+            got = activity.read(put(bad), 1001, 1)
+            self.assertEqual(got.get("tasks", []), [])
+            self.assertEqual(got.get("now", ""), "")
+        self.assertEqual(activity.read(self.tmp / "missing", 1001, 1), {})
+
+
+class ScreenTest(RealmCase):
+    def setUp(self):
+        super().setUp()
+        self.b = broker.Broker(self.realm)
+        self.addCleanup(self.b.db.close)
+        self.b.hello("worker1", "worker", 1)
+        self.b.submit("build the thing", "p")
+        self.job = self.b.claim("worker1", "worker")
+        (self.realm.state / "windows.json").write_text('{"top": 1, "worker1": 2}')
+
+    def put(self, data, attempt=None):
+        path = self.realm.state / "jobs"
+        path.mkdir(parents=True, exist_ok=True)
+        body = {"ts": time.time(), "attempt": self.job["attempt"], **data}
+        (path / f"{self.job['id']}.{attempt or self.job['attempt']}.now").write_text(json.dumps(body))
+
+    def draw(self, width=120, **kw):
+        snap = top.snapshot(self.realm, is_alive=lambda pid: True)
+        return snap, [t for _, t in top.render(self.realm, snap, width, **kw)[0]]
+
+    def test_now_sits_right_of_job_and_children_are_nested_under_their_row(self):
+        self.put({"now": "Bash pytest -q", "tasks": [{"text": "scan the repo", "now": "Read a.py"}]})
+        snap, lines = self.draw()
+        row = next(i for i, t in enumerate(lines) if "build the thing" in t)
+        self.assertIn("Bash pytest -q", lines[row])
+        self.assertLess(lines[row].index("build"), lines[row].index("Bash pytest"))
+        self.assertRegex(lines[row + 1], r"^ +  \|_ scan the repo +Read a\.py$")
+        self.assertIn("NOW", "\n".join(lines))
+        for fancy in (False, True):  # the same ASCII marker in both modes
+            self.assertIn("|_ scan the repo", "\n".join(t for _, t in top.render(self.realm, snap, 120, fancy=fancy)[0]))
+
+    def test_a_narrow_window_drops_now_before_job(self):
+        self.put({"now": "Bash pytest -q"})
+        for width in (60, 80):
+            _, lines = self.draw(width)
+            self.assertNotIn("Bash pytest", "\n".join(lines))
+            self.assertIn("build", "\n".join(lines))
+        for width in (100, 120, 200):
+            _, lines = self.draw(width)
+            self.assertIn("Bash pytest", "\n".join(lines))
+            self.assertTrue(all(look.width(t) <= width - 1 for t in lines))
+
+    def test_stale_or_foreign_activity_is_blank(self):
+        self.put({"now": "from an earlier attempt"}, attempt=self.job["attempt"] + 1)
+        self.assertNotIn("earlier attempt", "\n".join(self.draw()[1]))
+        self.put({"now": "from the previous run", "attempt": self.job["attempt"] - 1})
+        self.assertNotIn("previous run", "\n".join(self.draw()[1]))
+        self.put({"now": "still here"})
+        self.assertIn("still here", "\n".join(self.draw()[1]))
+        self.b.db.execute("UPDATE jobs SET state = 'queued', worker = ''")  # the run ended
+        self.assertNotIn("still here", "\n".join(self.draw()[1]))
+
+    def test_hostile_text_never_reaches_the_screen_as_control_characters(self):
+        self.put({"now": "\x1b]0;owned\x07 \u202e evil\r\n\x9b2J", "tasks": [{"text": "\x1b[31mred\x1b[0m", "now": "\t"}]})
+        _, lines = self.draw(120)
+        for text in lines:
+            self.assertTrue(all(c.isprintable() for c in text), repr(text))
+        self.put({"now": 5, "tasks": "no"})
+        self.draw()
+        path = self.realm.state / "jobs" / f"{self.job['id']}.{self.job['attempt']}.now"
+        path.write_text('{"ts": ')
+        self.draw()
+
+    def test_status_never_shows_activity_and_nothing_reaches_the_ledger(self):
+        self.put({"now": "SECRETWORDS", "tasks": [{"text": "NESTEDWORDS", "now": "x"}]})
+        snap, lines = self.draw()
+        self.assertIn("SECRETWORDS", "\n".join(lines))
+        out = "\n".join(t for _, t in top.render(self.realm, snap, 120, status=True)[0])
+        self.assertNotIn("SECRETWORDS", out)
+        self.assertNotIn("NESTEDWORDS", out)
+        self.assertNotIn("|_", out)
+        dump = str([list(map(tuple, self.b.db.execute(f"SELECT * FROM {t}")))
+                    for t in ("jobs", "events", "alerts", "writes", "spend")])
+        self.assertNotIn("SECRETWORDS", dump)
+
+    def test_a_plan_job_shows_its_activity_too(self):
+        self.b.db.execute("UPDATE jobs SET kind = 'plan'")
+        self.put({"now": "Read the goal"})
+        self.assertIn("Read the goal", "\n".join(self.draw()[1]))

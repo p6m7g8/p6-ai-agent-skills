@@ -4,7 +4,7 @@ import curses
 import os
 import time
 
-from . import launcher, ledger, look
+from . import activity, launcher, ledger, look
 from .broker import KINDS
 from .launcher import Windows
 
@@ -17,7 +17,7 @@ HELP = "r refresh   s sort   up/down select   Enter go to window   q quit"
 HELPERS = ("broker", "scaler", "github-writer", "slack", "inbox", "reader")
 LIVE = ("held", "queued", "running", "checking", "review")
 KIND_ORDER = {"top": 0, "dispatcher": 1, "worker": 2, "checker": 3}
-SHOWN = {"never": "not started", "up": "running"}  # a state word the screen says another way
+SHOWN = {"never": "not started", "up": "running", "child": ""}  # a state word the screen says another way
 TROUBLE = ("lost", "dead", "stalled")
 NOTES = {"dead": "ended without a clean stop; see its log", "unknown": "started before this version; restart it"}
 STATE_W = 11
@@ -110,6 +110,10 @@ def snapshot(realm, now=None, is_alive=alive) -> dict:
     for job in jobs:
         if job["state"] == "queued" and not job["why"] and (job["epic"], KINDS[job["kind"]]) not in roles:
             job["why"] = f"no {KINDS[job['kind']]} running"
+    for job in jobs:
+        if job["state"] == "running":  # what it does now; never for a run that stalled or ended
+            path = realm.state / "jobs" / f"{job['id']}.{job['attempt']}.now"
+            job.update(activity.read(path, now, job["attempt"]) or {"now": "", "tasks": []})
     helpers = [{"name": n, "state": helper_state(realm, n, is_alive)} for n in wanted(realm)]
     return {"now": now, "jobs": jobs, "workers": workers, "spent": spent, "done": done, "writes": writes,
             "rows": window_rows(realm, opened, workers, busy, now), "helpers": helpers}
@@ -172,8 +176,8 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
 
     lines = []
 
-    def add(style, text, indent="    ", rest=None):
-        lines.extend((style if n == 0 else rest or style, part) for n, part in enumerate(look.wrap(text, size, indent)))
+    def add(style, text, indent="    ", rest=None, limit=size):
+        lines.extend((style if n == 0 else rest or style, part) for n, part in enumerate(look.wrap(text, limit, indent)))
 
     rows = order_rows(snap["rows"], by)
     on_window = {r["job"]["id"] for r in rows if r["job"]}
@@ -202,9 +206,15 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
     tries = f" {'TRY':>3}" if wide else ""
     cols = f" S {'ID':>4} {'STATE':<{STATE_W}} {'FOR':>7}{tries} {'COST':>6}  " + f"{'ETA':<7}" * eta
     lines.append(("head" if fancy else "title", f"{cols}{'WORKER':<{NAME_W}} JOB"))
+    head_at = len(lines) - 1
     first, items = len(lines), []
+    plen = 8 + STATE_W + 1 + 7 + 4 * wide + 1 + 6 + 2 + 7 * eta + NAME_W + 1  # the columns before JOB
+    said = [] if status else [j["now"] for j in snap["jobs"] if j["state"] == "running" and j.get("now")]
+    said += [] if status else [t["now"] for j in snap["jobs"] if j["state"] == "running" for t in j.get("tasks", ())]
+    room = size - plen
+    nw = min(max(map(len, said)), max(12, room * 2 // 5)) if said and room >= 36 else 0  # the NOW column
 
-    def entry(state, name, job=None, note="", since=None, select=None):
+    def entry(state, name, job=None, note="", since=None, select=None, now_text=""):
         """One table row: its state word, its name, and what it holds. A job may also come without a window."""
         job = job or {}
         why = f"[{clean(job['why'])}] " if job.get("why") else ""
@@ -219,22 +229,27 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
                   + " " * 7 * eta + f"{fit(clean(name), NAME_W)} ")
         text = f"{why}{epic}{clean(job['title']) if job else note}"
         style = f"job:{state}:{len(head)}:{len(prefix)}:{len(why)}:{len(epic)}:{bad}"
-        start = len(lines)
-        add(style, prefix + text, " " * look.width(prefix), "name")
+        start, cut = len(lines), size - nw - 1 if nw else size
+        add(style, prefix + text, " " * look.width(prefix), "name", cut)
+        if nw and now_text:
+            pad = fit(lines[start][1], cut)
+            lines[start] = (f"{style}:{len(pad) + 1}", f"{pad} {fit(clean(now_text), nw).rstrip()}")
         if select is not None:
             items.append((select, start, len(lines), True))
 
     for row in rows:
         job = row["job"]
         since = job["started"] if job and row["state"] in ("running", "stalled") else None
-        entry(row["state"], row["name"], job, since=since, select=row)
+        entry(row["state"], row["name"], job, since=since, select=row, now_text=job.get("now", "") if job else "")
+        for task in (job or {}).get("tasks", ()) if not status and row["state"] == "running" else ():
+            entry("child", "", note=f"  |_ {task['text']}", now_text=task["now"])
     for helper in snap["helpers"]:
         entry(helper["state"], helper["name"], note=NOTES.get(helper["state"], ""))
     if jobs:
         lines.append(("rule" if fancy else "title", look.rule("JOBS", width, fancy)))
     for job in jobs:
         since = job["started"] if job["state"] in ("running", "stalled") else job["finished"] or job["created"]
-        entry(job["state"], job["worker"], job, since=since, select=job)
+        entry(job["state"], job["worker"], job, since=since, select=job, now_text=job.get("now", ""))
     if status:
         over = sorted((j for j in snap["jobs"] if j["state"] in ("done", "cancelled")),
                       key=lambda j: -(j["finished"] or j["created"]))
@@ -245,6 +260,8 @@ def render(realm, snap, width, by="need", fancy=False, tick=0, height=None, stat
                     f"{look.ago(now - (job['finished'] or job['created'])):>8} ${job['cost']:>6.2f}  "
                     f"{clean(job['title'])}")
             lines.extend(("dim", t) for t in look.wrap(text, size, " " * 36))
+    if nw:
+        lines[head_at] = (lines[head_at][0], fit(lines[head_at][1], size - nw - 1) + " NOW")
     if height is not None:
         lines.extend([("", "")] * (height - len(lines) - 1))
     lines.append(("title", " " + HELP))
